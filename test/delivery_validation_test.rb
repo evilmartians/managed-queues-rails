@@ -53,7 +53,7 @@ class ManagedQueuesDeliveryValidationTest < ManagedQueuesTestCase
     redelivery = delivery(count: 2).merge("body" => item.fetch("body"))
     ReportJob.perform_later(43)
     ActiveJob::Base.logger.stub(:warn, ->(*) { raise IOError }) do
-      assert_equal [CLOSED, CLOSED], deliver(redelivery, delivery(1))
+      assert_equal [CLOSED, CLOSED], deliver(redelivery, delivery(1), tries: 3)
     end
     assert_empty @runs
     assert_equal 2, sends.size

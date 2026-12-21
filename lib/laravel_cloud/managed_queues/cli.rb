@@ -11,7 +11,7 @@ module LaravelCloud
         options = {}
         parser = OptionParser.new
         parser.banner = "Usage: activejob-laravel-cloud work [--max-jobs N] [--max-time SECONDS] " \
-          "[--queue=NAME]"
+          "[--queue=NAME] [--tries N] [--backoff SECONDS]"
         add_worker_options(parser, options)
         parser.on("-h", "--help", "Show usage") { out.puts(parser); return 0 }
         parser.on("--version", "Show the version") { out.puts(VERSION); return 0 }
@@ -50,6 +50,23 @@ module LaravelCloud
           "--queue [NAME]", String, "Optional. NAME is required if used. The Agent selects the queue."
         ) do |name|
           raise OptionParser::MissingArgument if name.nil? || name.strip.empty? || name.start_with?("--")
+        end
+        parser.on(
+          "--tries N", OptionParser::DecimalInteger,
+          "Worker attempt budget, including the initial attempt (default: 1)"
+        ) do |count|
+          raise OptionParser::InvalidArgument, "must be at least 1" if count < 1
+
+          options[:tries] = count
+        end
+        parser.on(
+          "--backoff SECONDS", OptionParser::DecimalInteger,
+          "Worker retry delay in seconds (0–#{MAX_DELAY_SECONDS}, default: 0)"
+        ) do |seconds|
+          valid_delay = (0..MAX_DELAY_SECONDS).cover?(seconds)
+          raise OptionParser::InvalidArgument, "must be between 0 and #{MAX_DELAY_SECONDS}" unless valid_delay
+
+          options[:backoff] = seconds
         end
       end
       private_class_method :add_worker_options

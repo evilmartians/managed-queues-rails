@@ -33,7 +33,7 @@ module LaravelCloud
           error_class: execution.error.class
         ) do
           error = execution.error
-          text = utf8(error.message)
+          text = failure_text(error, execution)
           headline = "#{error.class}: #{text}"
           preview = exception_preview(error, text, headline)
           {
@@ -48,6 +48,14 @@ module LaravelCloud
       end
 
       private
+
+      def failure_text(error, execution)
+        text = utf8(error.message)
+        return text unless execution.uncertain_dispatch?
+
+        # A later application error can mask the lost response in the exception itself.
+        "SQS may have accepted a replacement. Check for another delivery before retrying. #{text}"
+      end
 
       def exception_preview(error, text, headline)
         location = error.backtrace_locations&.first

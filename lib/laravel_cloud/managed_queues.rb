@@ -9,6 +9,7 @@ module LaravelCloud
     class InvalidDispatch < Error; end
     class AgentError < Error; end
     class InvalidDelivery < Error; end
+    class DeliveryLimitExceeded < Error; end
 
     MAX_DELAY_SECONDS = 900
 

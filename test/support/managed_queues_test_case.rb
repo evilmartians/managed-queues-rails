@@ -58,8 +58,9 @@ class ManagedQueuesTestCase < Minitest::Spec
     JSON.parse(sends.fetch(index).fetch(:message_body))
   end
 
-  def delivery(index = 0, count: 1)
+  def delivery(index = 0, count: 1, retries: nil)
     body = payload(index)
+    body["worker_retries"] = retries if retries
     yield body.fetch("data") if block_given?
     { "messageId" => "m#{index}", "receiptHandle" => "receipt-#{index}-#{count}",
       "queueUrl" => sends.fetch(index).fetch(:queue_url), "body" => JSON.generate(body),
@@ -74,7 +75,7 @@ class ManagedQueuesTestCase < Minitest::Spec
   end
 
   def worker
-    Queues::Worker.new(config: Queues::Configuration.new(@env))
+    Queues::Worker.new(config: Queues::Configuration.new(@env), dispatcher: @dispatcher)
   end
 
   def deliver(*messages, **options)

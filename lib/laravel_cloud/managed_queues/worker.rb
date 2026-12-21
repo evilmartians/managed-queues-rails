@@ -5,31 +5,40 @@ require "securerandom"
 module LaravelCloud
   module ManagedQueues
     class Worker
-      def initialize(config: Configuration.new, agent: Agent.new(config), events: Events.new(config.log_socket))
+      STANDARD_SHORT_DELIVERY_LIMIT = 2
+      STANDARD_LONG_DELIVERY_LIMIT = 3
+
+      def initialize(
+        config: Configuration.new, agent: Agent.new(config), events: Events.new(config.log_socket), dispatcher: nil
+      )
         @config = config
         @agent = agent
         @events = events
+        @dispatcher = dispatcher
       end
 
-      def run(max_jobs: nil, max_time: nil)
+      def run(max_jobs: nil, max_time: nil, tries: 1, backoff: 0)
         deadline = monotonic_time + max_time if max_time
+        validate_retry_options(tries, backoff)
         unless @config.agent_enabled?
           raise AgentError, "Managed Queues Agent is disabled in the environment configuration"
         end
 
         @config.validate_sqs_prefix!
 
-        completed = 0
-        loop do
-          break if max_jobs && completed >= max_jobs
-          break if deadline && monotonic_time >= deadline
+        Execution.track_terminal_events(self) do
+          completed = 0
+          loop do
+            break if max_jobs && completed >= max_jobs
+            break if deadline && monotonic_time >= deadline
 
-          delivery = @agent.next_message
-          break if delivery.nil? # An empty poll (HTTP 204) ends this worker run.
+            delivery = @agent.next_message
+            break if delivery.nil? # An empty poll (HTTP 204) ends this worker run.
 
-          process(delivery)
+            process(delivery, tries: tries, backoff: backoff)
 
-          completed += 1
+            completed += 1
+          end
         end
       end
 
@@ -39,11 +48,34 @@ module LaravelCloud
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
-      def process(delivery)
+      def validate_retry_options(tries, backoff)
+        if !tries.is_a?(Integer) || tries < 1
+          raise ConfigurationError, "tries must be an integer of at least 1"
+        end
+
+        return if backoff.is_a?(Integer) && (0..MAX_DELAY_SECONDS).cover?(backoff)
+
+        raise ConfigurationError, "backoff must be an integer from 0 to #{MAX_DELAY_SECONDS}"
+      end
+
+      def process(delivery, tries:, backoff:)
         message = decode_message(delivery)
         return @agent.report_delivery(delivery, job_id: nil) unless message
 
+        if delivery.receive_count.nil?
+          ManagedQueues.log_warning("receive count unavailable for #{delivery.diagnostic_fields}")
+        end
+
+        limit = message.long_delay? ? STANDARD_LONG_DELIVERY_LIMIT : STANDARD_SHORT_DELIVERY_LIMIT
+        error = delivery_limit_error(delivery.receive_count, limit)
+        return finish(delivery, message, Execution.rejected(message, error)) if error
+
+        release_in = message.release_delay
+
+        return @agent.report_delivery(delivery, job_id: message.job_id, release_in: release_in) if release_in
+
         execution = execute(delivery, message)
+        retry_failed_delivery(delivery, message, execution, tries: tries, backoff: backoff)
         finish(delivery, message, execution)
       end
 
@@ -88,7 +120,7 @@ module LaravelCloud
         Execution.rejected(message, error)
       else
         validate_adapter!(job_class, delivery, message.job_id)
-        Execution.admitted(message, job_class)
+        Execution.admitted(message, job_class, worker: self)
       end
 
       def validate_adapter!(job_class, delivery, job_id)
@@ -98,11 +130,26 @@ module LaravelCloud
           "#{delivery.diagnostic_fields} job_id=#{job_id.inspect}"
       end
 
+      def retry_failed_delivery(delivery, message, execution, tries:, backoff:)
+        return unless execution.worker_retry_allowed?
+
+        return if message.worker_retries.to_i + 1 >= tries
+
+        @dispatcher ||= Dispatcher.new(@config, events: @events)
+        @dispatcher.retry_delivery(message, delivery:, backoff:, execution:)
+      end
+
+      def delivery_limit_error(receive_count, limit)
+        return if receive_count.nil? || receive_count <= limit
+
+        DeliveryLimitExceeded.new("Receive count #{receive_count} exceeds delivery limit #{limit}")
+      end
+
       def finish(delivery, message, execution)
         outcome = execution.dashboard_outcome
         # Cloud reads the failure time from this UUID, so create it before waiting for ACK.
         failure_id = SecureRandom.uuid_v7 if outcome == :failed
-        warn_execution(delivery, execution)
+        warn_execution(delivery, execution, outcome)
         @agent.report_delivery(delivery, job_id: execution.job_id)
 
         if failure_id
@@ -111,12 +158,13 @@ module LaravelCloud
         @events.emit(outcome.to_s, delivery.queue, duration_ms: execution.duration_ms)
       end
 
-      def warn_execution(delivery, execution)
+      def warn_execution(delivery, execution, outcome)
         return unless execution.error
-        return if @config.log_socket
+        return if outcome != :released && @config.log_socket
 
+        reason = outcome == :released ? "job had an error after its replacement was accepted" : "job failed"
         ManagedQueues.log_warning(
-          "job failed (#{execution.error.class}) #{delivery.diagnostic_fields} job_id=#{execution.job_id.inspect}"
+          "#{reason} (#{execution.error.class}) #{delivery.diagnostic_fields} job_id=#{execution.job_id.inspect}"
         )
       end
     end

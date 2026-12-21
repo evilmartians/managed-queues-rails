@@ -12,7 +12,7 @@ module LaravelCloud
 
       JOB_CLASS_NAME = /\A[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\z/
 
-      attr_reader :job_name, :job_class_name
+      attr_reader :job_name, :job_class_name, :worker_retries
 
       def self.seconds_until(time, from:)
         (time.to_r - from.to_r).ceil
@@ -43,6 +43,11 @@ module LaravelCloud
         @job_class_name = @data["job_class"]
         unless self.class.valid_job_class_name?(@job_class_name)
           raise InvalidDelivery, "Invalid delivery has an invalid job class name"
+        end
+
+        @worker_retries = payload["worker_retries"]
+        if payload.key?("worker_retries") && !nonnegative_integer?(@worker_retries)
+          raise InvalidDelivery, "Invalid worker_retries in Managed Queues job body"
         end
 
         @job_name = payload["displayName"].to_s
@@ -84,8 +89,31 @@ module LaravelCloud
         @data["executions"].to_i
       end
 
+      def long_delay?
+        @long_delay
+      end
+
+      def release_delay
+        return unless long_delay?
+
+        remaining = self.class.seconds_until(@scheduled_at, from: Time.now.utc)
+        remaining if remaining.positive?
+      end
+
+      def worker_retry_body(at:, backoff:, attempts:)
+        # Application code can mutate nested objects passed to Active Job.
+        payload = JSON.parse(@body)
+        data = payload.fetch("data")
+        data["executions"] = attempts if attempts > data["executions"].to_i
+        data["enqueued_at"] = at.iso8601(9)
+        data["scheduled_at"] = backoff.positive? ? (at + backoff).iso8601(9) : nil
+        payload["worker_retries"] = worker_retries.to_i + 1
+        JSON.generate(payload)
+      end
+
       def failure_body
         payload = JSON.parse(@body)
+        payload.delete("worker_retries")
         payload.fetch("data").merge!("executions" => 0, "exception_executions" => {}, "scheduled_at" => nil)
         JSON.generate(payload)
       end
@@ -120,8 +148,11 @@ module LaravelCloud
       end
 
       def read_schedule
-        serialized_time("enqueued_at")
-        serialized_time("scheduled_at")
+        enqueued_at = serialized_time("enqueued_at")
+        @scheduled_at = serialized_time("scheduled_at")
+        return if enqueued_at.nil? || @scheduled_at.nil?
+
+        @long_delay = self.class.seconds_until(@scheduled_at, from: enqueued_at) > MAX_DELAY_SECONDS
       end
 
       def serialized_time(field)

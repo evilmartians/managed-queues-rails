@@ -16,6 +16,9 @@ class ManagedQueuesMessageTest < Minitest::Spec
     invalid.each do |field, value|
       assert_raises(Queues::InvalidDelivery, field) { decode(field => value) }
     end
+    [nil, -1, "1"].each do |count|
+      assert_raises(Queues::InvalidDelivery) { decode({}, "worker_retries" => count) }
+    end
   end
 
   it "does not expose an invalid scheduled_at value" do
