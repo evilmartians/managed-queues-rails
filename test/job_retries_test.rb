@@ -2,7 +2,7 @@
 
 require_relative "support/managed_queues_test_case"
 
-class ManagedQueuesRetryTest < ManagedQueuesTestCase
+class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
   class MixedJob < ReportJob
     retry_on ArgumentError, wait: 11, jitter: 0, attempts: 2, queue: "slow"
 

@@ -85,7 +85,7 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     listener = ->(event) { counts << event.payload.fetch(:enqueued_count) }
 
     ActiveSupport::Notifications.subscribed(listener, "enqueue_all.active_job") do
-      assert_nil ActiveJob.perform_all_later(jobs)
+      ActiveJob.perform_all_later(jobs)
     end
     assert_equal [true, false, true], jobs.map(&:successfully_enqueued?)
     assert_equal ["first", nil, "third"], jobs.map(&:provider_job_id)

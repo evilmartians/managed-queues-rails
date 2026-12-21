@@ -3,7 +3,7 @@
 require "bundler/setup"
 require "minitest/autorun"
 require "open3"
-require_relative "../support/sockets"
+require_relative "../support/agent_stub"
 
 class RailsCLITest < Minitest::Test
   SOURCE = File.expand_path("../..", __dir__)

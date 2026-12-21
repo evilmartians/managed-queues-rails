@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
-require_relative "sockets"
+require_relative "agent_stub"
 require "aws-sdk-sqs"
 require "active_support/core_ext/enumerable"
 require "stringio"

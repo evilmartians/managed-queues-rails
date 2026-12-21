@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "support/managed_queues_test_case"
+require_relative "../support/managed_queues_test_case"
 
 class ManagedQueuesWorkerStoppingTest < ManagedQueuesTestCase
   class InterruptedJob < ActiveJob::Base

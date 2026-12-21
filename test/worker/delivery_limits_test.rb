@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "support/managed_queues_test_case"
+require_relative "../support/managed_queues_test_case"
 
 class ManagedQueuesDeliveryLimitsTest < ManagedQueuesTestCase
   START = Time.utc(2026, 1, 1)
