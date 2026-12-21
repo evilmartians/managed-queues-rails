@@ -135,18 +135,28 @@ reject Continuations.
 
 ## Retries and recovery
 
-Use Rails `retry_on` and `discard_on` for job-specific policies. A Standard
-retry sends updated job data. A same-queue FIFO retry retains the original
-body and position and shares the delivery count across Rails handlers.
-Rails retry delays can reach 12 hours in both cases. FIFO receive counts
-can reset, so the configured limit is not a strict execution cap.
+Use Rails `retry_on` and `discard_on` for job-specific policies. Rails retry
+delays can reach 12 hours on both queue types.
+
+On Standard, a retry sends a new message with the updated job data. If the
+worker stops after sending it but before acknowledging the original, the
+job can run twice. Once SQS accepts a replacement, later errors cannot
+cancel it. The adapter rejects further retries during the same execution.
+
+On the same FIFO queue, a retry keeps the original message and its position.
+The retry stays pending until the job finishes. A later `retry_job` can
+change the delay or move the job to another queue. The adapter cancels the
+pending retry if Rails discards the job, retries run out, or an error goes
+unhandled. A handler can still request a new retry.
 
 For unhandled errors, `--tries` sets the worker's attempt budget including
 the first run and defaults to 1. `--backoff` adds 0–900 seconds before a
 worker retry, which uses the incoming payload. Rails discard or exhaustion
 ends worker retries. The worker closes Standard messages above a receive
-count of 2, or 3 for long retries. FIFO uses the highest of 2, `--tries`
-and the declared Rails retry limits. With `:unlimited`, FIFO has no cap.
+count of 2, or 3 for long retries. FIFO shares the delivery count across
+Rails handlers and uses the highest of 2, `--tries` and the declared Rails
+retry limits. With `:unlimited`, FIFO has no cap. FIFO receive counts can
+reset, so the configured limit is not a strict execution cap.
 
 Before retrying from Failed Jobs, check for side effects and other copies.
 The saved body clears the schedule and retry counters while keeping the
