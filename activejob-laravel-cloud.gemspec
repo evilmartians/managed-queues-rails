@@ -8,10 +8,13 @@ Gem::Specification.new do |spec|
   spec.authors = ["Igor Platonov"]
   spec.license = "MIT"
   spec.summary = "Run Rails Active Job jobs with Laravel Cloud Managed Queues"
+  
   spec.required_ruby_version = ">= 3.3"
-  spec.add_dependency "activejob", ">= 7.1", "< 9"
-  spec.add_dependency "aws-sdk-sqs", "~> 1.133"
+  
   spec.files = Dir["lib/**/*.rb", "exe/activejob-laravel-cloud", "README.md", "LICENSE"]
   spec.bindir = "exe"
   spec.executables = ["activejob-laravel-cloud"]
+
+  spec.add_dependency "activejob", ">= 7.1", "< 9"
+  spec.add_dependency "aws-sdk-sqs", "~> 1.133"
 end
