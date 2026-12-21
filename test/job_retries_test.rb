@@ -166,7 +166,13 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
 
     assert_equal [CLOSED, CLOSED], run_jobs(2, tries: 3)
     assert_equal 4, sends.size
-    assert_equal 2, events.pluck("exception_preview").grep(/AccessDenied/).size
+    failures = events.select { |event| event["_cloud_event"] == "failed_job" }
+    assert_equal 2, failures.size
+    worker_failure, rails_failure = failures
+    assert_match(/RuntimeError: .*AccessDenied/, worker_failure.fetch("exception_preview"))
+    assert_includes worker_failure.fetch("exception"), "RuntimeError: worker retry"
+    assert_match(/job_retries_test\.rb:\d+:in .*perform/, worker_failure.fetch("exception"))
+    assert_match(/ActiveJob::EnqueueError: .*AccessDenied/, rails_failure.fetch("exception_preview"))
     assert_includes @diagnostics.string, "worker retry failed job_error=RuntimeError"
   end
 

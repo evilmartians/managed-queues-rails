@@ -9,7 +9,7 @@ module LaravelCloud
       TERMINAL_EVENTS = /\A(?:retry_stopped|discard)\.active_job\z/
 
       attr_reader :job_id, :job_class_name, :worker, :worker_retries, :fifo_queue_url, :receive_count
-      attr_reader :attempts, :started_at, :duration_ms, :error
+      attr_reader :attempts, :started_at, :duration_ms, :error, :worker_retry_error
 
       def self.track_terminal_events(worker, &block)
         ActiveSupport::Notifications.subscribed(TerminalListener.new(worker), TERMINAL_EVENTS, &block)
@@ -111,8 +111,12 @@ module LaravelCloud
         @error = nil
       end
 
-      def enqueue_failed!(error, uncertain:)
-        @error = error
+      def enqueue_failed!(error, uncertain:, worker_retry: false)
+        if worker_retry
+          @worker_retry_error = error
+        else
+          @error = error
+        end
         @retry_decision = uncertain ? :uncertain : :no_worker_retry
         nil
       end

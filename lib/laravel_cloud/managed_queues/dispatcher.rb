@@ -47,15 +47,16 @@ module LaravelCloud
       end
 
       def retry_delivery(message, delivery:, backoff:, execution:)
-        job_error = execution.error
         body = message.worker_retry_body(at: Time.now.utc, backoff: backoff, attempts: execution.attempts)
         # An explicit zero overrides the queue's default delay.
         send_message(
           execution, queue: delivery.queue, queue_url: delivery.queue_url, message_body: body, delay_seconds: backoff
         )
       rescue ActiveJob::EnqueueError => error
-        ManagedQueues.log_warning("worker retry failed job_error=#{job_error.class} send_error=#{error.cause.class} " \
-          "queue=#{delivery.queue.inspect} job_id=#{execution.job_id.inspect}")
+        ManagedQueues.log_warning(
+          "worker retry failed job_error=#{execution.error.class} send_error=#{error.cause.class} " \
+          "queue=#{delivery.queue.inspect} job_id=#{execution.job_id.inspect}"
+        )
       end
 
       private
@@ -102,7 +103,8 @@ module LaravelCloud
         error = ActiveJob::EnqueueError.new("Managed Queues could not send the job (#{cause.class})")
         if execution
           # Client setup can fail before SendMessage has had a chance to run.
-          execution.enqueue_failed!(error, uncertain: !client.nil? && !send_rejected?(cause))
+          uncertain = !client.nil? && !send_rejected?(cause)
+          execution.enqueue_failed!(error, uncertain:, worker_retry: job.nil?)
         end
         raise error
       else

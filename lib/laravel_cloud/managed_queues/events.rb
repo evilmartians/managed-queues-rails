@@ -23,6 +23,7 @@ module LaravelCloud
       end
 
       def failed_job(queue, message, execution, id:, message_id:)
+        error = execution.error
         publish(
           "failed_job",
           retry_connection: true,
@@ -30,12 +31,16 @@ module LaravelCloud
           job_id: execution.job_id,
           message_id: message_id,
           queue: queue,
-          error_class: execution.error.class
+          error_class: error.class
         ) do
-          error = execution.error
           text = failure_text(error, execution)
           headline = "#{error.class}: #{text}"
-          preview = exception_preview(error, text, headline)
+          if (retry_error = execution.worker_retry_error)
+            reason = "Worker retry failed (#{retry_error.cause.class})"
+            headline += "\n#{reason}"
+            text = "#{reason}. #{text}"
+          end
+          preview = exception_preview(error, text)
           {
             "_cloud_event" => "failed_job", "id" => id, "queue" => queue,
             "started_at" => format_time(execution.started_at),
@@ -57,9 +62,9 @@ module LaravelCloud
         "SQS may have accepted a replacement. Check for another delivery before retrying. #{text}"
       end
 
-      def exception_preview(error, text, headline)
+      def exception_preview(error, text)
         location = error.backtrace_locations&.first
-        preview = text.empty? ? error.class.to_s : headline
+        preview = text.empty? ? error.class.to_s : "#{error.class}: #{text}"
         preview += " in #{utf8(location.absolute_path || location.path)}:#{location.lineno}" if location
         preview
       end
