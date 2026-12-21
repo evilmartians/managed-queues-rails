@@ -54,5 +54,13 @@ if ActiveJob.gem_version >= Gem::Version.new("8.1")
       assert_equal 1, sends.size
       assert_includes failure.fetch("exception_preview"), ActiveJob::Continuation::ResumeLimitError.name
     end
+
+    it "rejects inherited Continuations on both FIFO send and receive" do
+      assert_raises(Queues::InvalidDispatch) { LimitedJob.set(queue: "orders.fifo").perform_later }
+      LimitedJob.perform_later
+      assert_equal [CLOSED], deliver(delivery.merge("queueUrl" => "#{PREFIX}/orders-lab.fifo"), tries: 3)
+      assert_empty ExportJob::STEPS
+      assert_equal 1, sends.size
+    end
   end
 end

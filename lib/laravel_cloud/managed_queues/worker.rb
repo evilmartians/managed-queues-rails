@@ -7,6 +7,7 @@ module LaravelCloud
     class Worker
       STANDARD_SHORT_DELIVERY_LIMIT = 2
       STANDARD_LONG_DELIVERY_LIMIT = 3
+      FIFO_MIN_DELIVERY_LIMIT = 2
 
       def initialize(
         config: Configuration.new, agent: Agent.new(config), events: Events.new(config.log_socket), dispatcher: nil
@@ -76,16 +77,18 @@ module LaravelCloud
           ManagedQueues.log_warning("receive count unavailable for #{delivery.diagnostic_fields}")
         end
 
-        limit = message.long_delay? ? STANDARD_LONG_DELIVERY_LIMIT : STANDARD_SHORT_DELIVERY_LIMIT
-        error = delivery_limit_error(delivery.receive_count, limit)
-        return finish(delivery, message, Execution.rejected(message, error)) if error
+        unless delivery.fifo?
+          limit = message.long_delay? ? STANDARD_LONG_DELIVERY_LIMIT : STANDARD_SHORT_DELIVERY_LIMIT
+          error = delivery_limit_error(delivery.receive_count, limit)
+          return finish(delivery, message, Execution.rejected(message, error)) if error
 
-        release_in = message.release_delay
+          release_in = message.release_delay
+        end
 
         release_in ||= 0 if stopping?
         return @agent.report_delivery(delivery, job_id: message.job_id, release_in: release_in) if release_in
 
-        execution = execute(delivery, message)
+        execution = execute(delivery, message, tries)
         retry_failed_delivery(delivery, message, execution, tries: tries, backoff: backoff)
         finish(delivery, message, execution)
       end
@@ -99,10 +102,10 @@ module LaravelCloud
         raise
       end
 
-      def execute(delivery, message)
+      def execute(delivery, message, tries)
         execution = nil
         with_reloader do
-          execution = admit(delivery, message)
+          execution = admit(delivery, message, tries)
           next if execution.rejected?
 
           @events.emit("started", delivery.queue, at: execution.started_at)
@@ -121,17 +124,24 @@ module LaravelCloud
         reloader ? reloader.wrap(&block) : yield
       end
 
-      def admit(delivery, message)
+      def admit(delivery, message, tries)
         job_class = message.resolve_job_class
       rescue Message::JobClassLoadError => error
         diagnostic = "#{error.message} #{delivery.diagnostic_fields} job_id=#{message.job_id.inspect}"
         ManagedQueues.log_warning(diagnostic)
         raise error, diagnostic, cause: nil
       rescue InvalidDelivery => error
-        Execution.rejected(message, error)
+        # A rejected or missing class has no Rails retry budget of its own.
+        Execution.rejected(message, fifo_admission_error(delivery, nil, tries) || error)
       else
+        rejection = fifo_admission_error(delivery, job_class, tries)
+        return Execution.rejected(message, rejection) if rejection
+
         validate_adapter!(job_class, delivery, message.job_id)
-        Execution.admitted(message, job_class, worker: self)
+        fifo_queue_url = delivery.queue_url if delivery.fifo?
+        Execution.admitted(
+          message, job_class, worker: self, fifo_queue_url: fifo_queue_url, receive_count: delivery.receive_count
+        )
       end
 
       def validate_adapter!(job_class, delivery, job_id)
@@ -144,10 +154,26 @@ module LaravelCloud
       def retry_failed_delivery(delivery, message, execution, tries:, backoff:)
         return unless execution.worker_retry_allowed?
 
-        return if message.worker_retries.to_i + 1 >= tries
+        fifo = delivery.fifo?
+        count = fifo ? delivery.receive_count : 1
+        return if count.nil? || message.worker_retries.to_i + count >= tries
+
+        return execution.schedule_release!(backoff) if fifo
 
         @dispatcher ||= Dispatcher.new(@config, events: @events)
         @dispatcher.retry_delivery(message, delivery:, backoff:, execution:)
+      end
+
+      def fifo_admission_error(delivery, job_class, tries)
+        return unless delivery.fifo?
+
+        limit = [FIFO_MIN_DELIVERY_LIMIT, tries, job_class&.managed_queues_retry_attempts || 0].max
+        error = delivery_limit_error(delivery.receive_count, limit)
+        return error if error
+
+        if job_class && ManagedQueues.continuable?(job_class)
+          InvalidDelivery.new("Active Job Continuations are unsupported on FIFO queues")
+        end
       end
 
       def delivery_limit_error(receive_count, limit)
@@ -161,7 +187,7 @@ module LaravelCloud
         # Cloud reads the failure time from this UUID, so create it before waiting for ACK.
         failure_id = SecureRandom.uuid_v7 if outcome == :failed
         warn_execution(delivery, execution, outcome)
-        @agent.report_delivery(delivery, job_id: execution.job_id)
+        @agent.report_delivery(delivery, job_id: execution.job_id, release_in: execution.agent_release_delay)
 
         if failure_id
           @events.failed_job(delivery.queue, message, execution, id: failure_id, message_id: delivery.message_id)

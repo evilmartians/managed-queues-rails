@@ -2,6 +2,7 @@
 
 require "aws-sdk-sqs"
 require "json"
+require "securerandom"
 require "time"
 
 module LaravelCloud
@@ -9,7 +10,7 @@ module LaravelCloud
     class Dispatcher
       MAX_RETRY_DELAY_SECONDS = 43_200
 
-      PreparedDispatch = Data.define(:job, :queue, :queue_url, :params)
+      PreparedDispatch = Data.define(:job, :queue, :queue_url, :params, :release_delay)
       private_constant :PreparedDispatch
 
       def initialize(config = Configuration.new, sqs: nil, events: Events.new(config.log_socket))
@@ -47,21 +48,35 @@ module LaravelCloud
         execution&.enqueue_failed!(error, uncertain: false)
         raise
       else
+        return execution.schedule_release!(dispatch.release_delay) if dispatch.release_delay
+
         send_message(execution, queue: dispatch.queue, job:, queue_url: dispatch.queue_url, **dispatch.params)
       end
 
-      def prepare_dispatch(job, timestamp:, execution:)
+      def prepare_dispatch(job, timestamp: nil, execution: nil)
         data = serialize(job, timestamp, execution)
         queue = queue_for(job, data)
         queue_url = @config.queue_url(queue)
         seconds = delay_seconds(data)
 
-        attributes = standard_attributes(execution, seconds)
+        fifo = Configuration.fifo?(queue)
+        if fifo && ManagedQueues.continuable?(job.class)
+          raise InvalidDispatch, "Active Job Continuations are unsupported on FIFO queues"
+        end
+        if fifo && execution&.fifo_queue_url == queue_url
+          return PreparedDispatch.new(job:, queue:, queue_url:, params: nil,
+                                      release_delay: fifo_release_delay(execution, seconds))
+        end
+
+        attributes = fifo ? fifo_attributes(job, queue, execution, seconds) :
+          standard_attributes(job, execution, seconds)
+
         body = job_body(job, data, execution)
-        PreparedDispatch.new(job:, queue:, queue_url:, params: { message_body: body, **attributes })
+        PreparedDispatch.new(job:, queue:, queue_url:, params: { message_body: body, **attributes }, release_delay: nil)
       end
 
       def send_message(execution, queue:, job: nil, **params)
+        # FIFO releases need no credentials. Keep the lock off the network send.
         client = @client_lock.synchronize { @sqs ||= Aws::SQS::Client.new(**@config.sqs_options) }
         response = client.send_message(**params)
       rescue StandardError => cause
@@ -96,7 +111,12 @@ module LaravelCloud
         queue == default_queue ? @config.default_queue : queue
       end
 
-      def standard_attributes(execution, seconds)
+      def standard_attributes(job, execution, seconds)
+        # A retry can move a job with a FIFO key to a Standard queue.
+        if execution.nil? && message_attribute(job, :cloud_message_deduplication_id)
+          raise InvalidDispatch, "Message deduplication requires a FIFO queue"
+        end
+
         limit = execution ? MAX_RETRY_DELAY_SECONDS : MAX_DELAY_SECONDS
         if seconds > limit
           raise InvalidDispatch, "Managed Queues supports delays up to #{limit} seconds for this enqueue, " \
@@ -111,6 +131,29 @@ module LaravelCloud
         payload["worker_retries"] = execution.worker_retries if execution&.worker_retries
 
         JSON.generate(payload)
+      end
+
+      def fifo_attributes(job, queue, execution, seconds)
+        raise InvalidDispatch, "New FIFO messages do not support per-message delays" if seconds.positive?
+
+        group = message_attribute(job, :cloud_message_group_id) || queue
+        deduplication = message_attribute(job, :cloud_message_deduplication_id) unless execution
+
+        { message_group_id: group, message_deduplication_id: deduplication || SecureRandom.uuid }
+      end
+
+      def message_attribute(job, name)
+        job.public_send(name)&.to_s if job.respond_to?(name)
+      end
+
+      def fifo_release_delay(execution, seconds)
+        raise InvalidDispatch, "A FIFO retry requires a known receive count" if execution.receive_count.nil?
+        if seconds > MAX_RETRY_DELAY_SECONDS
+          raise InvalidDispatch, "FIFO retries support up to #{MAX_RETRY_DELAY_SECONDS} seconds, " \
+            "requested #{seconds} seconds"
+        end
+
+        [seconds, 0].max
       end
 
       def serialize(job, timestamp, execution)

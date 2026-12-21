@@ -2,11 +2,13 @@
 
 module LaravelCloud
   module ManagedQueues
+    # A FIFO release is provisional until /result. A confirmed or uncertain send
+    # cannot be undone by a later Rails handler or an escaping exception.
     class Execution
       KEY = :activejob_laravel_cloud_execution
       TERMINAL_EVENTS = /\A(?:retry_stopped|discard)\.active_job\z/
 
-      attr_reader :job_id, :job_class_name, :worker, :worker_retries
+      attr_reader :job_id, :job_class_name, :worker, :worker_retries, :fifo_queue_url, :receive_count
       attr_reader :attempts, :started_at, :duration_ms, :error
 
       def self.track_terminal_events(worker, &block)
@@ -31,11 +33,11 @@ module LaravelCloud
         new(message, rejection: error)
       end
 
-      def self.admitted(message, job_class, worker:)
-        new(message, job_class:, worker:)
+      def self.admitted(message, job_class, worker:, fifo_queue_url: nil, receive_count: nil)
+        new(message, job_class:, worker:, fifo_queue_url:, receive_count:)
       end
 
-      def initialize(message, job_class: nil, worker: nil, rejection: nil)
+      def initialize(message, job_class: nil, worker: nil, fifo_queue_url: nil, receive_count: nil, rejection: nil)
         # The job can mutate strings from the deserialized payload.
         @job_id = message.job_id.dup
         @job_class_name = message.job_class_name.dup
@@ -45,6 +47,8 @@ module LaravelCloud
         @error = rejection
         @started_at = Time.now.utc
         @attempts = message.executions
+        @fifo_queue_url = fifo_queue_url
+        @receive_count = receive_count
       end
       private_class_method :new
 
@@ -58,6 +62,11 @@ module LaravelCloud
       end
 
       def perform(data)
+        if fifo_queue_url
+          # Active Job counts the current attempt itself. A nil handler map makes retries share the FIFO count.
+          @attempts += (receive_count || 1) - 1
+          data = data.merge("executions" => @attempts, "exception_executions" => nil)
+        end
         @attempts += 1
 
         started_clock = Process.clock_gettime(Process::CLOCK_MONOTONIC, :float_millisecond)
@@ -112,8 +121,19 @@ module LaravelCloud
         @retry_decision == :uncertain
       end
 
+      def schedule_release!(delay)
+        @retry_decision = :release
+        @error = nil
+        @release_delay = delay
+      end
+
+      def agent_release_delay
+        @release_delay if @retry_decision == :release && !error
+      end
+
       def worker_retry_allowed?
         return false unless error
+        # An escaping error cancels a pending release without giving the worker a second retry path.
         return false if @retry_decision
         return error.is_a?(Message::MissingJobClass) if rejected?
         return false if error.is_a?(InvalidDispatch)
@@ -126,7 +146,7 @@ module LaravelCloud
       end
 
       def dashboard_outcome
-        return :released if replacement_accepted?
+        return :released if replacement_accepted? || agent_release_delay
 
         error ? :failed : :processed
       end
@@ -134,6 +154,7 @@ module LaravelCloud
       def rails_terminal!
         return if replacement_accepted? || uncertain_dispatch?
 
+        # Clear only earlier requests. The handler can request another release.
         @retry_decision = :no_worker_retry
       end
 
@@ -145,7 +166,7 @@ module LaravelCloud
 
       TerminalListener = Data.define(:worker) do
         def start(_name, _id, payload)
-          # Subscriptions are process-wide. Only the owning worker should stop retries.
+          # Subscriptions are process-wide. Only the owning worker should clear a pending release.
           execution = Execution.current_for(payload.fetch(:job))
           execution.rails_terminal! if execution && execution.worker.equal?(worker)
         end

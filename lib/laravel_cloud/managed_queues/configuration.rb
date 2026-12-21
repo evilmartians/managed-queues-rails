@@ -9,6 +9,10 @@ module LaravelCloud
 
       attr_reader :default_queue, :agent_socket, :log_socket
 
+      def self.fifo?(queue)
+        queue.end_with?(".fifo")
+      end
+
       def initialize(env = ENV)
         config = JSON.parse(env.fetch(ENV_KEY, "{}"))
         raise ConfigurationError, "#{ENV_KEY} must contain a JSON object" unless config.is_a?(Hash)
@@ -38,6 +42,8 @@ module LaravelCloud
       def queue_url(queue)
         validate_sqs_prefix!
 
+        return "#{@prefix}/#{queue.delete_suffix(".fifo")}#{@suffix}.fifo" if self.class.fifo?(queue)
+
         "#{@prefix}/#{queue}#{@suffix}"
       end
 
@@ -47,6 +53,8 @@ module LaravelCloud
 
       def queue_name(queue_url)
         name = queue_url.rpartition("/").last
+        return "#{name.delete_suffix(".fifo").delete_suffix(@suffix)}.fifo" if self.class.fifo?(name)
+
         name.delete_suffix(@suffix)
       end
 

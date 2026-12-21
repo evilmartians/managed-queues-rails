@@ -79,7 +79,7 @@ module LaravelCloud
           raise ConfigurationError, "Run work from a Rails application with config/environment.rb"
         end
 
-        # Register the adapter before the app loads job classes.
+        # Register the adapter and retry_on tracking before the app loads job classes.
         require "activejob-laravel-cloud"
         require environment
         worker = Worker.new

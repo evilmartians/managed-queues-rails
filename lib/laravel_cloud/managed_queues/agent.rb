@@ -14,6 +14,10 @@ module LaravelCloud
       RESULT_TIMEOUT = 10
 
       Delivery = Data.define(:message_id, :receipt_handle, :queue_url, :queue, :body, :receive_count) do
+        def fifo?
+          Configuration.fifo?(queue_url)
+        end
+
         def diagnostic_fields
           "queue=#{queue.inspect} message_id=#{message_id.inspect}"
         end

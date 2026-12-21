@@ -34,11 +34,11 @@ class ManagedQueuesRetryTest < ManagedQueuesTestCase
 
   class NestedRetryJob < ActiveJob::Base
     def perform
-      retry_job(queue: "orders", wait: 0)
+      retry_job(queue: "orders.fifo", wait: 0)
     end
 
     def serialize
-      retry_job(queue: "reports", wait: 0) if queue_name == "orders"
+      retry_job(queue: "reports", wait: 0) if queue_name == "orders.fifo"
       super
     end
   end

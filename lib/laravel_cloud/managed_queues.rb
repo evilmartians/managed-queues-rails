@@ -24,6 +24,10 @@ module LaravelCloud
         yield self
       end
 
+      def continuable?(job_class)
+        defined?(ActiveJob::Continuable) && job_class < ActiveJob::Continuable
+      end
+
       def log_warning(message)
         ActiveJob::Base.logger&.warn("[Managed Queues] #{message}")
       rescue StandardError
@@ -38,6 +42,7 @@ module LaravelCloud
     autoload :Events, "laravel_cloud/managed_queues/events"
     autoload :Execution, "laravel_cloud/managed_queues/execution"
     autoload :Message, "laravel_cloud/managed_queues/message"
+    autoload :MessageAttributes, "laravel_cloud/managed_queues/message_attributes"
     autoload :Worker, "laravel_cloud/managed_queues/worker"
   end
 end
