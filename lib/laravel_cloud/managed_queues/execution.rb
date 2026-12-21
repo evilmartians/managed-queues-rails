@@ -122,13 +122,13 @@ module LaravelCloud
       end
 
       def schedule_release!(delay)
-        @retry_decision = :release
+        @retry_decision = :pending_release
         @error = nil
         @release_delay = delay
       end
 
       def agent_release_delay
-        @release_delay if @retry_decision == :release && !error
+        @release_delay if @retry_decision == :pending_release && !error
       end
 
       def worker_retry_allowed?
@@ -152,10 +152,11 @@ module LaravelCloud
       end
 
       def rails_terminal!
-        return if replacement_accepted? || uncertain_dispatch?
-
-        # Clear only earlier requests. The handler can request another release.
-        @retry_decision = :no_worker_retry
+        case @retry_decision
+        when nil, :pending_release
+          # The handler can request another release after we clear any pending one.
+          @retry_decision = :no_worker_retry
+        end
       end
 
       private

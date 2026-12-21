@@ -32,6 +32,15 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
 
   OldJob = CallbackJob
 
+  class DiscardAfterRetryJob < ActiveJob::Base
+    discard_on(RuntimeError) { |job| job.retry_job(wait: 9) }
+
+    def perform
+      retry_job(wait: 3)
+      raise "late failure"
+    end
+  end
+
   class ParentJob < ActiveJob::Base
     def perform(child = false)
       return if child
@@ -118,6 +127,12 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     assert_equal %w[queued started queued released], event_types
     warning = @diagnostics.string.lines.grep(/replacement was accepted/).sole
     refute_includes warning, "private data"
+  end
+
+  it "does not send another retry from discard_on after the first was accepted" do
+    DiscardAfterRetryJob.perform_later
+    run_jobs
+    assert_equal [3], sends.drop(1).pluck(:delay_seconds)
   end
 
   it "allows new children during perform but refuses to batch the running job" do
