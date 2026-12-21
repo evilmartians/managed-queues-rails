@@ -54,6 +54,16 @@ class ManagedQueuesTestCase < Minitest::Spec
     @sqs.api_requests.pluck(:params)
   end
 
+  def batch_success(entry, message_id)
+    { id: entry.fetch(:id), message_id: message_id, md5_of_message_body: "stub" }
+  end
+
+  def successful_batch
+    lambda do |context|
+      { successful: context.params.fetch(:entries).map { |entry| batch_success(entry, "sent") }, failed: [] }
+    end
+  end
+
   def payload(index = 0)
     JSON.parse(sends.fetch(index).fetch(:message_body))
   end

@@ -93,11 +93,12 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
 
   it "groups new jobs by the default FIFO queue with distinct keys" do
     configure(queue: "orders.fifo")
-    ReportJob.perform_later(42)
-    ReportJob.perform_later(43)
+    @sqs.stub_responses(:send_message_batch, successful_batch)
+    ActiveJob.perform_all_later([ReportJob.new(42), ReportJob.new(43)])
 
-    entries = sends
-    assert_equal ["#{PREFIX}/orders-lab.fifo"] * 2, entries.pluck(:queue_url)
+    request = sends.sole
+    assert_equal "#{PREFIX}/orders-lab.fifo", request.fetch(:queue_url)
+    entries = request.fetch(:entries)
     assert_equal ["orders.fifo"] * 2, entries.pluck(:message_group_id)
     entries.each { |entry| refute entry.key?(:delay_seconds) }
     assert_equal 2, entries.pluck(:message_deduplication_id).compact.uniq.size

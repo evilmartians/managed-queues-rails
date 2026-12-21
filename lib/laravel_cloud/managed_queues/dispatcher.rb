@@ -4,6 +4,7 @@ require "aws-sdk-sqs"
 require "json"
 require "securerandom"
 require "time"
+require_relative "batch_sender"
 
 module LaravelCloud
   module ManagedQueues
@@ -17,6 +18,7 @@ module LaravelCloud
         @config = config
         @events = events
         @sqs = sqs
+        @batch_sender = BatchSender.new(config, sqs:, events:)
         @client_lock = Mutex.new
       end
 
@@ -25,6 +27,22 @@ module LaravelCloud
         return dispatch_job(job, timestamp:) unless execution
 
         execution.with_dispatch { dispatch_job(job, timestamp:, execution:) }
+      end
+
+      def dispatch_all(jobs)
+        if jobs.any? { |job| Execution.current_for(job) }
+          raise InvalidDispatch, "Use retry_job to reschedule the running job"
+        end
+
+        messages = jobs.map do |job|
+          message = prepare_dispatch(job)
+          if message.params.fetch(:message_body).bytesize > BatchSender::MAX_BYTES
+            raise InvalidDispatch, "Managed Queues supports at most #{BatchSender::MAX_BYTES} bytes per batched message"
+          end
+
+          message
+        end
+        @batch_sender.send_all(messages)
       end
 
       def retry_delivery(message, delivery:, backoff:, execution:)

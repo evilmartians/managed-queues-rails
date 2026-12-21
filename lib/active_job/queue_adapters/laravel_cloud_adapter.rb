@@ -22,6 +22,10 @@ module ActiveJob
         dispatcher.dispatch(job, timestamp: timestamp)
       end
 
+      def enqueue_all(jobs)
+        dispatcher.dispatch_all(jobs)
+      end
+
       def stopping?(_job = nil)
         return true if LaravelCloud::ManagedQueues::Execution.stopping?
 

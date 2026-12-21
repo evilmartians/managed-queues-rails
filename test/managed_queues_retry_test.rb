@@ -32,6 +32,29 @@ class ManagedQueuesRetryTest < ManagedQueuesTestCase
 
   OldJob = CallbackJob
 
+  class ParentJob < ActiveJob::Base
+    def perform(child = false)
+      return if child
+
+      self.class.perform_later(true)
+      report_with_same_id(42).enqueue
+      ActiveJob.perform_all_later(self.class.new(true), report_with_same_id(43))
+      mixed = [self.class.new(true), dup]
+      mixed.each do |job|
+        job.define_singleton_method(:serialize) { raise "Mixed batch entry was serialized" }
+      end
+      ActiveJob.perform_all_later(mixed)
+    end
+
+    private
+
+    def report_with_same_id(report_id)
+      report = ManagedQueuesTestCase::ReportJob.new(report_id)
+      report.job_id = job_id
+      report
+    end
+  end
+
   class NestedRetryJob < ActiveJob::Base
     def perform
       retry_job(queue: "orders.fifo", wait: 0)
@@ -95,6 +118,21 @@ class ManagedQueuesRetryTest < ManagedQueuesTestCase
     assert_equal %w[queued started queued released], event_types
     warning = @diagnostics.string.lines.grep(/replacement was accepted/).sole
     refute_includes warning, "private data"
+  end
+
+  it "allows new children during perform but refuses to batch the running job" do
+    start_log
+    @sqs.stub_responses(:send_message_batch, successful_batch)
+    parent = ParentJob.perform_later
+    run_jobs
+    assert_equal 4, sends.size
+    refute_equal parent.job_id, payload(1).dig("data", "job_id")
+    assert_equal parent.job_id, payload(2).dig("data", "job_id")
+    children = sends.last.fetch(:entries).map { |entry| JSON.parse(entry.fetch(:message_body)).fetch("data") }
+    assert_equal [ParentJob.name, ReportJob.name], children.pluck("job_class")
+    refute_equal parent.job_id, children.first.fetch("job_id")
+    assert_equal parent.job_id, children.last.fetch("job_id")
+    assert_includes failure.fetch("exception_preview"), Queues::InvalidDispatch.name
   end
 
   it "sends neither retry when serialize requests another queue" do
