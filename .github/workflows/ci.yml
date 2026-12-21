@@ -15,7 +15,7 @@ jobs:
         ruby: ["3.3"]
         activejob: ["~> 7.1.0", "~> 7.2.0", "~> 8.0.0", "~> 8.1.0"]
         include:
-          - ruby: "3.3.0"
+          - ruby: "3.3"
             activejob: "7.1.0"
           - ruby: "3.4"
             activejob: "~> 8.1.0"
