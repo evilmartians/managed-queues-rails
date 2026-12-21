@@ -30,7 +30,8 @@ module LaravelCloud
       end
 
       def dispatch_all(jobs)
-        if jobs.any? { |job| Execution.current_for(job) }
+        execution = Execution.current
+        if execution && jobs.any? { |job| execution.matches?(job) }
           raise InvalidDispatch, "Use retry_job to reschedule the running job"
         end
 
