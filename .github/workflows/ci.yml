@@ -1,0 +1,48 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Ruby ${{ matrix.ruby }} / Active Job ${{ matrix.activejob }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.3"]
+        activejob: ["~> 7.1.0", "~> 7.2.0", "~> 8.0.0", "~> 8.1.0"]
+        include:
+          - ruby: "3.3.0"
+            activejob: "7.1.0"
+          - ruby: "3.4"
+            activejob: "~> 8.1.0"
+          - ruby: "3.3"
+            activejob: "~> 8.1.0"
+            gemfile: test/integration/Gemfile
+    env:
+      ACTIVE_JOB_VERSION: ${{ matrix.activejob }}
+      BUNDLE_GEMFILE: ${{ matrix.gemfile || 'Gemfile' }}
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - run: bundle exec rake test
+
+  lint:
+    runs-on: ubuntu-latest
+    env:
+      BUNDLE_GEMFILE: gemfiles/rubocop.gemfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+      - run: bundle exec rubocop
+
