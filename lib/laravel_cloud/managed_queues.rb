@@ -1,0 +1,41 @@
+# frozen_string_literal: true
+
+require_relative "managed_queues/version"
+
+module LaravelCloud
+  module ManagedQueues
+    class Error < StandardError; end
+    class ConfigurationError < Error; end
+    class InvalidDispatch < Error; end
+    class AgentError < Error; end
+    class InvalidDelivery < Error; end
+
+    MAX_DELAY_SECONDS = 900
+
+    class << self
+      attr_reader :allowed_job_classes
+
+      def allowed_job_classes=(classes)
+        @allowed_job_classes = classes.nil? ? nil : Array(classes).map(&:to_s)
+      end
+
+      def configure
+        yield self
+      end
+
+      def log_warning(message)
+        ActiveJob::Base.logger&.warn("[Managed Queues] #{message}")
+      rescue StandardError
+        # An application logger can fail even while reporting another error.
+        nil
+      end
+    end
+
+    autoload :Configuration, "laravel_cloud/managed_queues/configuration"
+    autoload :Dispatcher, "laravel_cloud/managed_queues/dispatcher"
+    autoload :Agent, "laravel_cloud/managed_queues/agent"
+    autoload :Execution, "laravel_cloud/managed_queues/execution"
+    autoload :Message, "laravel_cloud/managed_queues/message"
+    autoload :Worker, "laravel_cloud/managed_queues/worker"
+  end
+end

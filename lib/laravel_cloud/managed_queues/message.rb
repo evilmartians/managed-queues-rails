@@ -1,0 +1,132 @@
+# frozen_string_literal: true
+
+require "active_job"
+require "json"
+require "time"
+
+module LaravelCloud
+  module ManagedQueues
+    class Message
+      class MissingJobClass < InvalidDelivery; end
+      class JobClassLoadError < InvalidDelivery; end
+
+      JOB_CLASS_NAME = /\A[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\z/
+
+      attr_reader :job_class_name
+
+      def self.seconds_until(time, from:)
+        (time.to_r - from.to_r).ceil
+      end
+
+      def self.valid_job_class_name?(name)
+        name.is_a?(String) && JOB_CLASS_NAME.match?(name)
+      end
+
+      # A valid JSON payload with an invalid schema may need a different worker version.
+      def self.decode(body)
+        payload = JSON.parse(body)
+      rescue JSON::NestingError
+        raise InvalidDelivery, "Managed Queues job body exceeds the JSON nesting limit"
+      rescue JSON::ParserError
+        nil
+      else
+        new(payload)
+      end
+
+      def initialize(payload)
+        @data = payload["data"] if payload.is_a?(Hash)
+        validate_job_data
+        validate_execution_counts
+        read_schedule
+
+        @job_class_name = @data["job_class"]
+        unless self.class.valid_job_class_name?(@job_class_name)
+          raise InvalidDelivery, "Invalid delivery has an invalid job class name"
+        end
+      end
+      private_class_method :new
+
+      def resolve_job_class
+        allowed = ManagedQueues.allowed_job_classes
+        if allowed && !allowed.include?(@job_class_name)
+          raise InvalidDelivery, "Job class is not in the allowed job classes"
+        end
+
+        klass = Object
+        @job_class_name.split("::").each do |part|
+          break if !(Module === klass)
+
+          # A registered autoload is a definition. An error while loading it stops the worker.
+          unless klass.const_defined?(part, false)
+            raise MissingJobClass, "Job class #{@job_class_name} is not defined"
+          end
+
+          klass = load_constant(klass, part)
+        end
+        return klass if Class === klass && klass < ActiveJob::Base
+
+        raise InvalidDelivery, "Job class must be an Active Job subclass"
+      end
+
+      def execution_data(message_id)
+        # Give the job its current SQS ID without sharing the string used for ACK.
+        @data.merge("provider_job_id" => message_id.dup)
+      end
+
+      def job_id
+        @data.fetch("job_id")
+      end
+
+      private
+
+      def validate_job_data
+        valid_data = @data.is_a?(Hash) && nonempty_string?(@data["job_id"]) && @data["arguments"].is_a?(Array)
+        raise InvalidDelivery, "Invalid job body for Managed Queues" unless valid_data
+        return if nonempty_string?(@data["queue_name"])
+
+        raise InvalidDelivery, "Invalid queue_name in Managed Queues job body"
+      end
+
+      def load_constant(namespace, name)
+        namespace.const_get(name, false)
+      rescue StandardError, LoadError, SyntaxError => error
+        # The original exception can include source code or payload data.
+        raise JobClassLoadError, "Job class failed to load (#{error.class})", cause: nil
+      end
+
+      def validate_execution_counts
+        executions = @data["executions"]
+        if !executions.nil? && !nonnegative_integer?(executions)
+          raise InvalidDelivery, "Invalid execution count in Managed Queues job body"
+        end
+
+        counts = @data["exception_executions"]
+        return if counts.nil? || (counts.is_a?(Hash) && counts.each_value.all? { |count| nonnegative_integer?(count) })
+
+        raise InvalidDelivery, "Invalid exception_executions in Managed Queues job body"
+      end
+
+      def read_schedule
+        serialized_time("enqueued_at")
+        serialized_time("scheduled_at")
+      end
+
+      def serialized_time(field)
+        value = @data[field]
+        return if value.nil?
+
+        Time.iso8601(value)
+      rescue ArgumentError, TypeError
+        raise InvalidDelivery, "Invalid #{field} in Managed Queues job body", cause: nil
+      end
+
+      def nonnegative_integer?(value)
+        value.is_a?(Integer) && value >= 0
+      end
+
+      def nonempty_string?(value)
+        value.is_a?(String) && !value.empty?
+      end
+    end
+  end
+end

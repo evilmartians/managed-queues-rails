@@ -1,0 +1,31 @@
+# frozen_string_literal: true
+
+require "active_job"
+require_relative "../../laravel_cloud/managed_queues"
+
+module ActiveJob
+  module QueueAdapters
+    # Active Job introduced AbstractAdapter in Rails 7.2.
+    class LaravelCloudAdapter < (defined?(AbstractAdapter) ? AbstractAdapter : Object)
+      def initialize(dispatcher: nil)
+        super()
+        @dispatcher = dispatcher
+        @dispatcher_lock = Mutex.new
+      end
+
+      def enqueue(job)
+        dispatcher.dispatch(job)
+      end
+
+      def enqueue_at(job, timestamp)
+        dispatcher.dispatch(job, timestamp: timestamp)
+      end
+
+      private
+
+      def dispatcher
+        @dispatcher_lock.synchronize { @dispatcher ||= LaravelCloud::ManagedQueues::Dispatcher.new }
+      end
+    end
+  end
+end
