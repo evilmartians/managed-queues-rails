@@ -6,6 +6,8 @@ require_relative "../managed_queues"
 module LaravelCloud
   module ManagedQueues
     module CLI
+      STOP_SIGNALS = %w[TERM INT].freeze
+
       def self.run(arguments, out: $stdout, err: $stderr)
         args = arguments.dup
         options = {}
@@ -81,7 +83,11 @@ module LaravelCloud
         require "activejob-laravel-cloud"
         require environment
         worker = Worker.new
+        previous_handlers = {}
+        STOP_SIGNALS.each { |signal| previous_handlers[signal] = Signal.trap(signal) { worker.stop } }
         worker.run(**options)
+      ensure
+        previous_handlers&.each { |signal, handler| Signal.trap(signal, handler) }
       end
       private_class_method :work
     end

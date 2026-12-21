@@ -23,6 +23,10 @@ module LaravelCloud
         execution if execution&.matches?(job)
       end
 
+      def self.stopping?
+        current&.worker&.stopping? || false
+      end
+
       def self.rejected(message, error)
         new(message, rejection: error)
       end
@@ -113,6 +117,10 @@ module LaravelCloud
         return false if @retry_decision
         return error.is_a?(Message::MissingJobClass) if rejected?
         return false if error.is_a?(InvalidDispatch)
+
+        if defined?(ActiveJob::Continuation::ResumeLimitError) && error.is_a?(ActiveJob::Continuation::ResumeLimitError)
+          return false
+        end
 
         true
       end

@@ -21,6 +21,12 @@ module ActiveJob
         dispatcher.dispatch(job, timestamp: timestamp)
       end
 
+      def stopping?(_job = nil)
+        return true if LaravelCloud::ManagedQueues::Execution.stopping?
+
+        defined?(super) ? super() : false
+      end
+
       private
 
       def dispatcher

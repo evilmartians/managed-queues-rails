@@ -21,4 +21,34 @@ class ManagedQueuesCLITest < ManagedQueuesTestCase
       assert_includes error.string, flags.first
     end
   end
+
+  %w[TERM INT].each do |signal|
+    it "finishes the running job on #{signal} and restores the handler" do
+      original = Signal.trap(signal, "IGNORE")
+      ReportJob.perform_later(42)
+      agent = start_agent([delivery])
+      stop = ->(_) { Signal.trap(signal, "DEFAULT").call }
+
+      ActiveSupport::Notifications.subscribed(stop, "perform_start.active_job") { run_cli }
+
+      assert_equal [42], @runs.map(&:report_id)
+      assert_equal %w[GET POST], agent.requests.map(&:first)
+      assert_equal [CLOSED], agent.results
+      assert_equal "IGNORE", Signal.trap(signal, "DEFAULT")
+    ensure
+      Signal.trap(signal, original)
+    end
+  end
+
+  private
+
+  def run_cli
+    Dir.mktmpdir do |root|
+      Dir.mkdir("#{root}/config")
+      File.write("#{root}/config/environment.rb", "")
+      Dir.chdir(root) do
+        Queues::Worker.stub(:new, worker) { CLI.run(%w[work --max-jobs 2]) }
+      end
+    end
+  end
 end

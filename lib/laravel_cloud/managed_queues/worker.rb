@@ -15,6 +15,15 @@ module LaravelCloud
         @agent = agent
         @events = events
         @dispatcher = dispatcher
+        @stopping = false
+      end
+
+      def stop
+        @stopping = true
+      end
+
+      def stopping?
+        @stopping
       end
 
       def run(max_jobs: nil, max_time: nil, tries: 1, backoff: 0)
@@ -29,6 +38,7 @@ module LaravelCloud
         Execution.track_terminal_events(self) do
           completed = 0
           loop do
+            break if stopping?
             break if max_jobs && completed >= max_jobs
             break if deadline && monotonic_time >= deadline
 
@@ -72,6 +82,7 @@ module LaravelCloud
 
         release_in = message.release_delay
 
+        release_in ||= 0 if stopping?
         return @agent.report_delivery(delivery, job_id: message.job_id, release_in: release_in) if release_in
 
         execution = execute(delivery, message)
