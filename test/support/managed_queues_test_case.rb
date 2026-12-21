@@ -37,6 +37,8 @@ class ManagedQueuesTestCase < Minitest::Spec
     ActiveJob::Base.queue_adapter = @old_adapter
     @agent&.close
     @log&.close
+    @log_thread.join(2) || raise("Log collector failed to stop") if @log_thread
+
     FileUtils.remove_entry(@log_dir) if @log_dir
   end
 
@@ -107,6 +109,22 @@ class ManagedQueuesTestCase < Minitest::Spec
   def start_log
     @log_dir = Dir.mktmpdir("mq-", "/tmp")
     @log = UNIXServer.new(File.join(@log_dir, "events"))
+    @log_entries = []
+    @log_thread = Thread.new do
+      loop do
+        socket = @log.accept
+        data = socket.read
+        if data == "\n"
+          socket.write("ok")
+        else
+          @log_entries << data
+        end
+      ensure
+        socket&.close
+      end
+    rescue IOError, Errno::EBADF
+      raise unless @log.closed?
+    end
     @env["LARAVEL_CLOUD_LOG_SOCKET"] = @log.path
     configure
   end
@@ -124,13 +142,14 @@ class ManagedQueuesTestCase < Minitest::Spec
   end
 
   def events
-    # Each event and ACK uses one synchronous connection. Accept them in socket order.
-    entries = []
-    while (socket = @log.accept_nonblock(exception: false)) != :wait_readable
-      entries << JSON.parse(socket.read)
-      socket.close
+    # A barrier ensures the collector has read all earlier connections.
+    UNIXSocket.open(@log.path) do |socket|
+      socket.timeout = 2
+      socket.write("\n")
+      socket.close_write
+      raise "Log collector did not acknowledge barrier" unless socket.read == "ok"
     end
-    entries
+    @log_entries.map { |entry| JSON.parse(entry) }
   end
 
   def event_types(log = events)

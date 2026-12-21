@@ -45,6 +45,17 @@ class ManagedQueuesEventsTest < ManagedQueuesTestCase
     assert_includes @diagnostics.string, "could not send failed_job event (IOError)"
   end
 
+  it "collects large events completely and preserves earlier events across reads" do
+    start_log
+    queue = "q" * 1_000_000
+    publisher = Queues::Events.new(@log.path)
+    publisher.emit("queued", queue)
+    assert_equal queue, events.sole.fetch("queue")
+
+    publisher.emit("started", "reports")
+    assert_equal %w[queued started], event_types
+  end
+
   private
 
   def report_failure(error = StandardError.new("café".encode(Encoding::ISO_8859_1)))
