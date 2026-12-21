@@ -1,11 +1,14 @@
 # frozen_string_literal: true
 
+require "securerandom"
+
 module LaravelCloud
   module ManagedQueues
     class Worker
-      def initialize(config: Configuration.new, agent: Agent.new(config))
+      def initialize(config: Configuration.new, agent: Agent.new(config), events: Events.new(config.log_socket))
         @config = config
         @agent = agent
+        @events = events
       end
 
       def run(max_jobs: nil, max_time: nil)
@@ -41,10 +44,7 @@ module LaravelCloud
         return @agent.report_delivery(delivery, job_id: nil) unless message
 
         execution = execute(delivery, message)
-        if execution.error
-          ManagedQueues.log_warning("job failed (#{execution.error.class}) #{delivery.diagnostic_fields}")
-        end
-        @agent.report_delivery(delivery, job_id: execution.job_id)
+        finish(delivery, message, execution)
       end
 
       def decode_message(delivery)
@@ -62,6 +62,7 @@ module LaravelCloud
           execution = admit(delivery, message)
           next if execution.rejected?
 
+          @events.emit("started", delivery.queue, at: execution.started_at)
           execution.perform(message.execution_data(delivery.message_id))
         end
         execution
@@ -95,6 +96,28 @@ module LaravelCloud
 
         raise ConfigurationError, "Job class #{job_class.name} must use the laravel_cloud queue adapter " \
           "#{delivery.diagnostic_fields} job_id=#{job_id.inspect}"
+      end
+
+      def finish(delivery, message, execution)
+        outcome = execution.dashboard_outcome
+        # Cloud reads the failure time from this UUID, so create it before waiting for ACK.
+        failure_id = SecureRandom.uuid_v7 if outcome == :failed
+        warn_execution(delivery, execution)
+        @agent.report_delivery(delivery, job_id: execution.job_id)
+
+        if failure_id
+          @events.failed_job(delivery.queue, message, execution, id: failure_id, message_id: delivery.message_id)
+        end
+        @events.emit(outcome.to_s, delivery.queue, duration_ms: execution.duration_ms)
+      end
+
+      def warn_execution(delivery, execution)
+        return unless execution.error
+        return if @config.log_socket
+
+        ManagedQueues.log_warning(
+          "job failed (#{execution.error.class}) #{delivery.diagnostic_fields} job_id=#{execution.job_id.inspect}"
+        )
       end
     end
   end

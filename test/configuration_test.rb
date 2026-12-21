@@ -32,4 +32,14 @@ class ManagedQueuesConfigurationTest < Minitest::Spec
     assert_equal "local/inner", config.queue_url(config.default_queue)
     assert_equal "/agent-config", config.agent_socket
   end
+
+  it "uses the Dashboard socket only when configured or in a Cloud environment" do
+    env = { Configuration::ENV_KEY => JSON.generate(connection: { prefix: "local" }) }
+    assert_nil Configuration.new(env).log_socket
+    cloud = env.merge("LARAVEL_CLOUD_ENV_UUID" => "env-test")
+    assert_equal "/tmp/cloud-init.sock", Configuration.new(cloud).log_socket
+    explicit = cloud.merge("LARAVEL_CLOUD_LOG_SOCKET" => "unix:///log.sock")
+    assert_equal "/log.sock", Configuration.new(explicit).log_socket
+    assert_nil Configuration.new(cloud.merge("LARAVEL_CLOUD_LOG_SOCKET" => "")).log_socket
+  end
 end

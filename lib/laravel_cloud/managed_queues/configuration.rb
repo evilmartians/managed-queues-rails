@@ -7,7 +7,7 @@ module LaravelCloud
     class Configuration
       ENV_KEY = "LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG"
 
-      attr_reader :default_queue, :agent_socket
+      attr_reader :default_queue, :agent_socket, :log_socket
 
       def initialize(env = ENV)
         config = JSON.parse(env.fetch(ENV_KEY, "{}"))
@@ -24,6 +24,7 @@ module LaravelCloud
         @ecs_credentials = connection["credentials"] == "ecs"
         @agent_enabled = agent["enabled"] == true
         @agent_socket = agent_socket_path(agent, env)
+        @log_socket = log_socket_path(env)
       rescue JSON::ParserError
         raise ConfigurationError, "#{ENV_KEY} contains invalid JSON", cause: nil
       end
@@ -63,6 +64,14 @@ module LaravelCloud
         nonempty_string(agent["socket"]) ||
           nonempty_string(env["LARAVEL_CLOUD_AGENT_SOCKET"]) ||
           "/tmp/cloud-agent.sock"
+      end
+
+      def log_socket_path(env)
+        # One-off Cloud commands can have the Dashboard socket without the override.
+        address = env.fetch("LARAVEL_CLOUD_LOG_SOCKET") do
+          "/tmp/cloud-init.sock" if nonempty_string(env["LARAVEL_CLOUD_ENV_UUID"])
+        end
+        nonempty_string(address&.delete_prefix("unix://"))
       end
 
       def section(config, key)

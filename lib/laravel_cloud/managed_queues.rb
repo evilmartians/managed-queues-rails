@@ -34,6 +34,7 @@ module LaravelCloud
     autoload :Configuration, "laravel_cloud/managed_queues/configuration"
     autoload :Dispatcher, "laravel_cloud/managed_queues/dispatcher"
     autoload :Agent, "laravel_cloud/managed_queues/agent"
+    autoload :Events, "laravel_cloud/managed_queues/events"
     autoload :Execution, "laravel_cloud/managed_queues/execution"
     autoload :Message, "laravel_cloud/managed_queues/message"
     autoload :Worker, "laravel_cloud/managed_queues/worker"

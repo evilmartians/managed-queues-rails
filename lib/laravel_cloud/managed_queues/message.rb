@@ -12,7 +12,7 @@ module LaravelCloud
 
       JOB_CLASS_NAME = /\A[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\z/
 
-      attr_reader :job_class_name
+      attr_reader :job_name, :job_class_name
 
       def self.seconds_until(time, from:)
         (time.to_r - from.to_r).ceil
@@ -30,10 +30,11 @@ module LaravelCloud
       rescue JSON::ParserError
         nil
       else
-        new(payload)
+        new(body, payload)
       end
 
-      def initialize(payload)
+      def initialize(body, payload)
+        @body = body
         @data = payload["data"] if payload.is_a?(Hash)
         validate_job_data
         validate_execution_counts
@@ -43,6 +44,8 @@ module LaravelCloud
         unless self.class.valid_job_class_name?(@job_class_name)
           raise InvalidDelivery, "Invalid delivery has an invalid job class name"
         end
+
+        @job_name = payload["displayName"].to_s
       end
       private_class_method :new
 
@@ -75,6 +78,16 @@ module LaravelCloud
 
       def job_id
         @data.fetch("job_id")
+      end
+
+      def executions
+        @data["executions"].to_i
+      end
+
+      def failure_body
+        payload = JSON.parse(@body)
+        payload.fetch("data").merge!("executions" => 0, "exception_executions" => {}, "scheduled_at" => nil)
+        JSON.generate(payload)
       end
 
       private

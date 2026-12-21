@@ -36,6 +36,8 @@ class ManagedQueuesTestCase < Minitest::Spec
     ActiveJob::Base.logger = @old_logger
     ActiveJob::Base.queue_adapter = @old_adapter
     @agent&.close
+    @log&.close
+    FileUtils.remove_entry(@log_dir) if @log_dir
   end
 
   private
@@ -91,10 +93,40 @@ class ManagedQueuesTestCase < Minitest::Spec
     agent.results
   end
 
+  def start_log
+    @log_dir = Dir.mktmpdir("mq-", "/tmp")
+    @log = UNIXServer.new(File.join(@log_dir, "events"))
+    @env["LARAVEL_CLOUD_LOG_SOCKET"] = @log.path
+    configure
+  end
+
   def agent_results(&block)
     results = []
-    listener = ->(event) { results << event.payload }
+    listener = lambda do |event|
+      results << event.payload
+      if @log && event.payload.fetch(:outcome) == :accepted
+        UNIXSocket.open(@log.path) { |socket| socket.puts('{"type":"ack"}') }
+      end
+    end
     ActiveSupport::Notifications.subscribed(listener, RESULT_EVENT, &block)
     results
+  end
+
+  def events
+    # Each event and ACK uses one synchronous connection. Accept them in socket order.
+    entries = []
+    while (socket = @log.accept_nonblock(exception: false)) != :wait_readable
+      entries << JSON.parse(socket.read)
+      socket.close
+    end
+    entries
+  end
+
+  def event_types(log = events)
+    log.map { |event| event["type"] || event.fetch("_cloud_event") }
+  end
+
+  def failure(log = events)
+    log.select { |event| event["_cloud_event"] == "failed_job" }.sole
   end
 end

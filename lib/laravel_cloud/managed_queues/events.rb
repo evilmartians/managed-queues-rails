@@ -1,0 +1,96 @@
+# frozen_string_literal: true
+
+require "json"
+require "socket"
+
+module LaravelCloud
+  module ManagedQueues
+    class Events
+      TIMEOUT = 2
+      # Match Laravel's one-line preview limit, also used by Queue::Observer in laravel-cloud-rails.
+      PREVIEW_LENGTH = 1001
+
+      def initialize(path)
+        @path = path
+      end
+
+      def emit(type, queue, at: Time.now.utc, duration_ms: nil)
+        publish("queue") do
+          event = { "_cloud_event" => "queue", "type" => type, "queue" => queue, "timestamp" => format_time(at) }
+          event["duration_ms"] = duration_ms unless duration_ms.nil?
+          event
+        end
+      end
+
+      def failed_job(queue, message, execution, id:, message_id:)
+        publish(
+          "failed_job",
+          retry_connection: true,
+          job_class: execution.job_class_name,
+          job_id: execution.job_id,
+          message_id: message_id,
+          queue: queue,
+          error_class: execution.error.class
+        ) do
+          error = execution.error
+          text = utf8(error.message)
+          headline = "#{error.class}: #{text}"
+          preview = exception_preview(error, text, headline)
+          {
+            "_cloud_event" => "failed_job", "id" => id, "queue" => queue,
+            "started_at" => format_time(execution.started_at),
+            "attempts" => execution.attempts, "payload" => message.failure_body,
+            "exception_preview" => preview[0, PREVIEW_LENGTH],
+            "job_name" => message.job_name,
+            "exception" => ([headline] + Array(error.backtrace).map { |line| utf8(line) }).join("\n"),
+          }
+        end
+      end
+
+      private
+
+      def exception_preview(error, text, headline)
+        location = error.backtrace_locations&.first
+        preview = text.empty? ? error.class.to_s : headline
+        preview += " in #{utf8(location.absolute_path || location.path)}:#{location.lineno}" if location
+        preview
+      end
+
+      def publish(type, retry_connection: false, **diagnostic_fields)
+        return if @path.nil?
+
+        write(JSON.generate(yield) << "\n", retry_connection: retry_connection)
+      rescue StandardError => error
+        # A monitoring write is outside the outcome of an enqueue or delivery.
+        details = diagnostic_fields.map { |key, value| " #{key}=#{value.inspect}" }.join
+        ManagedQueues.log_warning("could not send #{type} event (#{error.class})#{details}")
+      end
+
+      def write(line, retry_connection:)
+        connected = false
+        Addrinfo.unix(@path).connect(timeout: TIMEOUT) do |socket|
+          connected = true
+          socket.timeout = TIMEOUT
+          socket.write(line)
+        end
+      rescue SystemCallError, IOError, SocketError
+        # Retry only a failed_job connection before writing, with the same serialized line.
+        raise if connected || !retry_connection
+
+        retry_connection = false
+        retry
+      end
+
+      def format_time(time)
+        time.utc.strftime("%Y-%m-%d %H:%M:%S.%6N")
+      end
+
+      def utf8(value)
+        text = value.to_s
+        return text.dup.force_encoding(Encoding::UTF_8).scrub if text.encoding == Encoding::BINARY
+
+        text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+      end
+    end
+  end
+end

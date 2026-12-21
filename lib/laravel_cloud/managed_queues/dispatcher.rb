@@ -7,8 +7,9 @@ require "time"
 module LaravelCloud
   module ManagedQueues
     class Dispatcher
-      def initialize(config = Configuration.new, sqs: nil)
+      def initialize(config = Configuration.new, sqs: nil, events: Events.new(config.log_socket))
         @config = config
+        @events = events
         @sqs = sqs
         @client_lock = Mutex.new
       end
@@ -18,12 +19,12 @@ module LaravelCloud
         queue = queue_for(job, data)
         queue_url = @config.queue_url(queue)
         attributes = standard_attributes(delay_seconds(data))
-        send_message(job:, queue_url:, message_body: job_body(job, data), **attributes)
+        send_message(queue:, job:, queue_url:, message_body: job_body(job, data), **attributes)
       end
 
       private
 
-      def send_message(job:, **params)
+      def send_message(queue:, job:, **params)
         client = @client_lock.synchronize { @sqs ||= Aws::SQS::Client.new(**@config.sqs_options) }
         response = client.send_message(**params)
       rescue StandardError => cause
@@ -31,6 +32,7 @@ module LaravelCloud
         raise error
       else
         job.provider_job_id = response.message_id
+        @events.emit("queued", queue)
       end
 
       def queue_for(job, data)

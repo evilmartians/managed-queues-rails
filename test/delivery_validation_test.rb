@@ -4,6 +4,7 @@ require_relative "support/managed_queues_test_case"
 
 class ManagedQueuesDeliveryValidationTest < ManagedQueuesTestCase
   it "skips broken JSON and runs the next legacy job" do
+    start_log
     ReportJob.perform_later(42)
     broken = delivery.merge("body" => '{"arguments":private-value}')
     legacy = delivery(count: 2) do |data|
@@ -16,6 +17,7 @@ class ManagedQueuesDeliveryValidationTest < ManagedQueuesTestCase
     receipts = @agent.requests.filter_map { |_, _, result| result&.fetch("receiptHandle") }
     assert_equal [broken.fetch("receiptHandle"), legacy.fetch("receiptHandle")], receipts
     assert_equal [42], @runs.map(&:report_id)
+    assert_equal %w[queued started processed], event_types
     assert_includes @diagnostics.string, "invalid JSON in job body"
     refute_match(/private-value|receipt-/, @diagnostics.string)
   end
