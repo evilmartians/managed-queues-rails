@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-require "laravel_cloud/managed_queues/cli"
+require "managed_queues/cli"
 
 exit LaravelCloud::ManagedQueues::CLI.run(ARGV)

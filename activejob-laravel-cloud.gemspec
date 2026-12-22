@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "lib/laravel_cloud/managed_queues/version"
+require_relative "lib/managed_queues/version"
 
 Gem::Specification.new do |spec|
   spec.name = "activejob-laravel-cloud"

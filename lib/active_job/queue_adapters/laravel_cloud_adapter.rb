@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "active_job"
-require_relative "../../laravel_cloud/managed_queues"
+require_relative "../../managed_queues"
 
 module ActiveJob
   module QueueAdapters

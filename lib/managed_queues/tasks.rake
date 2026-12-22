@@ -5,7 +5,7 @@ require "fileutils"
 namespace :managed_queues do
   desc "Start the Laravel Cloud Managed Queues worker"
   task start: :environment do
-    require "laravel_cloud/managed_queues/cli"
+    require "managed_queues/cli"
     LaravelCloud::ManagedQueues::CLI.start
   end
 
@@ -21,7 +21,7 @@ namespace :managed_queues do
         # Jobs on other threads must be able to change directories.
         Dir.chdir(File.expand_path("..", __dir__))
         require_relative "../config/boot"
-        require "laravel_cloud/managed_queues/cli"
+        require "managed_queues/cli"
 
         exit LaravelCloud::ManagedQueues::CLI.run(["work", *ARGV])
       RUBY

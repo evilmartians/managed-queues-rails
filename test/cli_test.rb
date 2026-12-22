@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "support/managed_queues_test_case"
-require "laravel_cloud/managed_queues/cli"
+require "managed_queues/cli"
 
 class ManagedQueuesCLITest < ManagedQueuesTestCase
   CLI = Queues::CLI
