@@ -8,7 +8,7 @@ Gem::Specification.new do |spec|
   spec.authors = ["Igor Platonov", "Vladimir Dementyev"]
   spec.license = "MIT"
   spec.summary = "Run Rails Active Job jobs with Laravel Cloud Managed Queues"
-  spec.homepage = "https://github.com/evilmartians/managed-queues-rails"
+  spec.homepage = "https://github.com/laravel/managed-queues-rails"
   spec.metadata = {
     "source_code_uri" => spec.homepage,
     "bug_tracker_uri" => "#{spec.homepage}/issues"
