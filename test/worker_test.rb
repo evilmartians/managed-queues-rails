@@ -116,7 +116,15 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     end
   end
 
-  it "logs the failed job IDs and keeps processing when the Dashboard socket is missing" do
+  it "reports a failed_job publish error once and runs the next job" do
+    reports = []
+    subscriber = Object.new
+    subscriber.define_singleton_method(:report) do |error, **options|
+      reports << [error, options]
+      raise "subscriber failed"
+    end
+    ActiveSupport.error_reporter.subscribe(subscriber)
+
     @env["LARAVEL_CLOUD_LOG_SOCKET"] = "/tmp/missing-#{SecureRandom.hex(8)}.sock"
     configure
     job = FailingJob.perform_later("secret argument")
@@ -125,10 +133,24 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     assert_equal [CLOSED, CLOSED], run_jobs(2)
     assert_equal [43], @runs.map(&:report_id)
     assert_equal 2, sends.size
+
+    assert_equal 1, reports.size
+    error, options = reports.first
+    assert_instance_of Queues::FailedJobPublishError, error
+    assert_nil error.cause
+    assert_equal [true, :error, "managed_queues"], options.values_at(:handled, :severity, :source)
+    context = options.fetch(:context)
+    assert_equal [FailingJob.name, job.job_id, "m0", "reports"],
+                 context.values_at(:job_class, :job_id, :message_id, :queue)
+    assert_equal ["RuntimeError", "Errno::ENOENT"], context.values_at(:job_error_class, :publish_error_class)
+    refute_match(/worker retry|secret argument|receipt-/, "#{error.full_message} #{context.inspect}")
+
     warning = @diagnostics.string.scrub.lines.grep(/could not send failed_job event/).sole
     assert_includes warning, "job_id=#{job.job_id.inspect}"
     assert_includes warning, 'message_id="m0"'
     refute_match(/worker retry|secret argument|receipt-/, warning)
+  ensure
+    ActiveSupport.error_reporter.unsubscribe(subscriber)
   end
 
   private

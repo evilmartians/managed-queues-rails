@@ -76,6 +76,32 @@ module ManagedQueues
       # A monitoring write is outside the outcome of an enqueue or delivery.
       details = diagnostic_fields.map { |key, value| " #{key}=#{value.inspect}" }.join
       ManagedQueues.log_warning("could not send #{type} event (#{error.class})#{details}")
+      report_failed_job_error(error, diagnostic_fields) if type == "failed_job"
+    end
+
+    def report_failed_job_error(error, fields)
+      failure = FailedJobPublishError.new("Could not publish failed_job after the Agent acknowledged the delivery")
+      # Rails may otherwise attach the original exception as the cause and expose job data.
+      failure.set_backtrace(caller(1))
+      ActiveSupport.error_reporter.report(
+        failure,
+        handled: true,
+        severity: :error,
+        source: "managed_queues",
+        context: {
+          # Active Job can leave the job and its arguments in the execution context.
+          job: nil,
+          job_class: fields[:job_class],
+          job_id: fields[:job_id],
+          message_id: fields[:message_id],
+          queue: fields[:queue].dup,
+          job_error_class: fields[:error_class].name,
+          publish_error_class: error.class.name
+        }
+      )
+    rescue StandardError
+      # A failing error subscriber must not stop the worker after acknowledgement.
+      nil
     end
 
     def write(line, retry_connection:)

@@ -11,6 +11,7 @@ module ManagedQueues
   class AgentError < Error; end
   class InvalidDelivery < Error; end
   class DeliveryLimitExceeded < Error; end
+  class FailedJobPublishError < Error; end
 
   MAX_DELAY_SECONDS = 900
 
