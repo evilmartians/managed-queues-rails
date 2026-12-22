@@ -5,14 +5,13 @@ Requires Ruby 3.3+ and Active Job 7.1 through 8.x.
 
 ## Installation
 
-Copy the source to `gems/managed_queues` in your app.
+Add the gem to your Gemfile.
 
 ```ruby
-# Gemfile
-gem "managed_queues", path: "gems/managed_queues"
+gem "managed_queues"
 ```
 
-Run `bundle install`. Deploy the gem with your app.
+Run `bundle install`.
 
 ## Setup
 
