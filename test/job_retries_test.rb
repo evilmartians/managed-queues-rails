@@ -3,10 +3,10 @@
 require_relative "support/managed_queues_test_case"
 
 class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
-  class MixedJob < ReportJob
-    include ManagedQueues::MessageAttributes
+  RETRY_TIME = Time.utc(2026, 1, 1)
 
-    message_group_id { arguments.first }
+  class MixedRetryJob < ReportJob
+    fair_group { arguments.first }
     retry_on ArgumentError, wait: 11, jitter: 0, attempts: 2, queue: "slow"
 
     def perform(tenant)
@@ -82,12 +82,6 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     end
   end
 
-  class FailingJob < ActiveJob::Base
-    def perform
-      raise "worker retry"
-    end
-  end
-
   class FiberJob < FailingJob
     retry_on RuntimeError, wait: 0, attempts: 3
     around_enqueue { |_, enqueue| Fiber.new { enqueue.call }.resume }
@@ -95,25 +89,18 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
 
   before { start_log }
 
-  it "keeps Rails changes across a queue move and restores worker inputs until retry exhaustion" do
-    now = Time.utc(2026, 1, 1)
-    job = Time.stub(:now, now - 30) { MixedJob.perform_later("original") }
-    Time.stub(:now, now) { assert_equal [CLOSED] * 4, run_jobs(4, tries: 4, backoff: 7) }
+  it "keeps the Rails retry state when worker retries surround a queue move" do
+    job = Time.stub(:now, RETRY_TIME - 30) { MixedRetryJob.perform_later("original") }
+    Time.stub(:now, RETRY_TIME) { assert_equal [CLOSED] * 4, run_jobs(4, tries: 4, backoff: 7) }
 
     assert_equal [1, 2, 3, 4], @runs.map(&:executions)
     assert_equal [job.job_id], @runs.map(&:job_id).uniq
     assert_equal %w[m0 m1 m2 m3], @runs.map(&:provider_job_id)
     assert_equal ["original"] * 4, sends.pluck(:message_group_id)
-    assert_equal [["#{PREFIX}/reports-lab", 7], ["#{PREFIX}/slow-lab", 11], ["#{PREFIX}/slow-lab", 7]],
-                 sends.drop(1).pluck(:queue_url, :delay_seconds)
 
-    retries = (1..3).map { |index| payload(index) }
-    assert_equal [1, 1, 2], retries.pluck("worker_retries")
-    data = retries.pluck("data")
-    assert_equal [["original"], ["original-2"], ["original-2"]], data.pluck("arguments")
-    assert_equal [1], data.last.fetch("exception_executions").values
-    assert_equal [now.iso8601(9)] * 2, [data.first, data.last].pluck("enqueued_at")
-    assert_equal [7, 11, 7].map { |delay| (now + delay).iso8601(9) }, data.pluck("scheduled_at")
+    assert_retry 1, queue: "reports", delay: 7, worker_retries: 1, argument: "original", rails_retries: 0
+    assert_retry 2, queue: "slow", delay: 11, worker_retries: 1, argument: "original-2", rails_retries: 1
+    assert_retry 3, queue: "slow", delay: 7, worker_retries: 2, argument: "original-2", rails_retries: 1
 
     failed = failure
     assert_includes failed.fetch("exception_preview"), "ArgumentError"
@@ -199,7 +186,7 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     failed = reject_retry(FailingJob.new)
     assert_match(/RuntimeError: .*AccessDenied/, failed.fetch("exception_preview"))
     assert_includes failed.fetch("exception"), "RuntimeError: worker retry"
-    assert_match(/job_retries_test\.rb:\d+:in .*perform/, failed.fetch("exception"))
+    assert_match(/managed_queues_test_case\.rb:\d+:in .*perform/, failed.fetch("exception"))
     assert_includes @diagnostics.string, "worker retry failed job_error=RuntimeError"
   end
 
@@ -219,6 +206,19 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
   end
 
   private
+
+  def assert_retry(index, queue:, delay:, worker_retries:, argument:, rails_retries:)
+    request = sends.fetch(index)
+    body = payload(index)
+    data = body.fetch("data")
+
+    assert_equal ["#{PREFIX}/#{queue}-lab", delay], request.values_at(:queue_url, :delay_seconds)
+    assert_equal [argument], data.fetch("arguments")
+    assert_equal worker_retries, body.fetch("worker_retries")
+    assert_equal rails_retries, data.fetch("exception_executions").values.sum
+    assert_equal RETRY_TIME.iso8601(9), data.fetch("enqueued_at")
+    assert_equal (RETRY_TIME + delay).iso8601(9), data.fetch("scheduled_at")
+  end
 
   def sqs_rejection(code, type = code)
     {

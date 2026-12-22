@@ -3,12 +3,6 @@
 require_relative "support/managed_queues_test_case"
 
 class ManagedQueuesWorkerTest < ManagedQueuesTestCase
-  class BrokenJob < ActiveJob::Base
-    def perform(*)
-      raise JSON::ParserError, "private payload\xff".b
-    end
-  end
-
   class UnimplementedJob < ActiveJob::Base; end
 
   class StackOverflowJob < ActiveJob::Base
@@ -64,7 +58,7 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
 
   it "distinguishes rejection from a server error without publishing failure" do
     start_log
-    BrokenJob.perform_later
+    FailingJob.perform_later
     assert_failed_post(422, :rejected)
     assert_failed_post(500, :unknown)
     assert_equal %w[queued started started], event_types
@@ -82,11 +76,17 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     assert_equal ["GET"], agent.requests.map(&:first)
   end
 
+  class InvalidEncodingJob < ActiveJob::Base
+    def perform(_payload)
+      raise JSON::ParserError, "private payload\xff".b
+    end
+  end
+
   it "records the full failed payload and a readable preview after ACK" do
     start_log
     # A small event can fit in the socket buffer even if the collector starts reading too late.
     argument = "x" * 1_000_000
-    BrokenJob.perform_later(argument)
+    InvalidEncodingJob.perform_later(argument)
     assert_equal %w[queue queued reports], events.sole.values_at("_cloud_event", "type", "queue")
 
     agent_results { run_jobs }
@@ -95,7 +95,8 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     assert_equal %w[queued started ack failed_job failed], event_types(log)
     failed = failure(log)
     assert_equal "reports", failed.fetch("queue")
-    assert_equal [1, BrokenJob.name, log[1].fetch("timestamp")], failed.values_at("attempts", "job_name", "started_at")
+    assert_equal [1, InvalidEncodingJob.name], failed.values_at("attempts", "job_name")
+    assert_equal log[1].fetch("timestamp"), failed.fetch("started_at")
     assert_match(/\A\h{8}-\h{4}-7\h{3}-[89ab]\h{3}-\h{12}\z/, failed.fetch("id"))
     assert_match(/JSON::ParserError: private payload� in .*worker_test.rb:/, failed.fetch("exception_preview"))
     assert_match(/\AJSON::ParserError: private payload�\n/, failed.fetch("exception"))
@@ -118,7 +119,7 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
   it "logs the failed job IDs and keeps processing when the Dashboard socket is missing" do
     @env["LARAVEL_CLOUD_LOG_SOCKET"] = "/tmp/missing-#{SecureRandom.hex(8)}.sock"
     configure
-    job = BrokenJob.perform_later("secret argument")
+    job = FailingJob.perform_later("secret argument")
     ReportJob.perform_later(43)
 
     assert_equal [CLOSED, CLOSED], run_jobs(2)
@@ -127,7 +128,7 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     warning = @diagnostics.string.scrub.lines.grep(/could not send failed_job event/).sole
     assert_includes warning, "job_id=#{job.job_id.inspect}"
     assert_includes warning, 'message_id="m0"'
-    refute_match(/private payload|secret argument|receipt-/, warning)
+    refute_match(/worker retry|secret argument|receipt-/, warning)
   end
 
   private

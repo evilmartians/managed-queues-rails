@@ -49,13 +49,21 @@ require_relative "active_job/queue_adapters/managed_queues_adapter"
 ActiveSupport.on_load(:active_job) do
   singleton_class.prepend(ManagedQueues::RetryAttempts)
 
+  def self.fair_group(value = (omitted = true), &block)
+    raise ArgumentError, "Provide a value or block for fair_group" if omitted && !block
+
+    include ManagedQueues::MessageAttributes
+
+    self.managed_queues_fair_group_resolver = block || value
+  end
+
   def self.fifo_settings(queue:, group: nil, dedup_by: nil)
     include ManagedQueues::MessageAttributes
 
     queue_as "#{queue.to_s.delete_suffix(".fifo")}.fifo"
-    message_group_id(group)
-    self.managed_queues_fifo_group = true
-    message_deduplication_id(dedup_by)
+    self.managed_queues_fifo_group_resolver = group
+    self.managed_queues_fifo_deduplication_resolver = dedup_by
+    self.managed_queues_fair_group_resolver = nil
   end
 end
 

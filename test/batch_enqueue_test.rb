@@ -10,9 +10,7 @@ class BatchEnqueueTest < ManagedQueuesTestCase
   end
 
   class GroupedReportJob < ReportJob
-    include ManagedQueues::MessageAttributes
-
-    message_group_id { "tenant-#{arguments.first}" }
+    fair_group { "tenant-#{arguments.first}" }
   end
 
   it "batches by physical queue, keeping each queue's order" do

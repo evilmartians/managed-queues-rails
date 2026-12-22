@@ -164,11 +164,6 @@ module ManagedQueues
     end
 
     def standard_attributes(job, execution, seconds)
-      # A retry can move a job with a FIFO key to a Standard queue.
-      if execution.nil? && message_attribute(job, :cloud_message_deduplication_id)
-        raise InvalidDispatch, "Message deduplication requires a FIFO queue"
-      end
-
       limit = execution ? MAX_RETRY_DELAY_SECONDS : MAX_DELAY_SECONDS
       if seconds > limit
         raise InvalidDispatch, "Managed Queues supports delays up to #{limit} seconds for this enqueue, " \
@@ -176,18 +171,19 @@ module ManagedQueues
       end
 
       attributes = {}
-      group = standard_group(job, execution)
+      # A retry keeps the saved group even if the job changed its arguments.
+      group = execution ? execution.fair_group_id : standard_group(job)
       attributes[:message_group_id] = group if group
       attributes[:delay_seconds] = [seconds, MAX_DELAY_SECONDS].min if seconds.positive?
       attributes
     end
 
-    def standard_group(job, execution)
-      # A retry keeps the original tenant even if the job changed its arguments.
-      return execution.fair_group_id if execution
-      return if job.respond_to?(:managed_queues_fifo_group?) && job.managed_queues_fifo_group?
+    def standard_group(job)
+      reject_legacy_attributes!(job)
+      return unless job.is_a?(MessageAttributes)
+      return job.managed_queues_fair_group_id unless job.managed_queues_fair_group_resolver.nil?
 
-      message_attribute(job, :cloud_message_group_id)
+      raise InvalidDispatch, "Message deduplication requires a FIFO queue" if job.managed_queues_fifo_deduplication_id
     end
 
     def job_body(job, data, execution, fair_group_id:)
@@ -201,14 +197,23 @@ module ManagedQueues
     def fifo_attributes(job, queue, execution, seconds)
       raise InvalidDispatch, "New FIFO messages do not support per-message delays" if seconds.positive?
 
-      group = message_attribute(job, :cloud_message_group_id) || queue
-      deduplication = message_attribute(job, :cloud_message_deduplication_id) unless execution
+      reject_legacy_attributes!(job)
+      if job.is_a?(MessageAttributes)
+        group = job.managed_queues_fifo_group_id
+        deduplication = job.managed_queues_fifo_deduplication_id unless execution
+      end
 
-      {message_group_id: group, message_deduplication_id: deduplication || SecureRandom.uuid}
+      {message_group_id: group || queue, message_deduplication_id: deduplication || SecureRandom.uuid}
     end
 
-    def message_attribute(job, name)
-      job.public_send(name)&.to_s if job.respond_to?(name)
+    def reject_legacy_attributes!(job)
+      return unless defined?(::LaravelCloud::Queue::MessageAttributes)
+      return unless job.is_a?(::LaravelCloud::Queue::MessageAttributes)
+
+      job_class = job.class
+      return if job_class.cloud_message_group_id_resolver.nil? && job_class.cloud_message_deduplication_id_resolver.nil?
+
+      raise InvalidDispatch, "Use fair_group or fifo_settings instead of Laravel Cloud message attributes"
     end
 
     def fifo_release_delay(execution, seconds)

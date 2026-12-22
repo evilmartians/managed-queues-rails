@@ -21,6 +21,12 @@ class ManagedQueuesTestCase < Minitest::Spec
     end
   end
 
+  class FailingJob < ActiveJob::Base
+    def perform(*)
+      raise "worker retry"
+    end
+  end
+
   before do
     @old_logger = ActiveJob::Base.logger
     @old_adapter = ActiveJob::Base.queue_adapter

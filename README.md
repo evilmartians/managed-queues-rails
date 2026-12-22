@@ -88,6 +88,9 @@ Without custom keys, the queue name serves as the group and each send gets
 a new deduplication ID. Group IDs on both queue types allow up to 128 ASCII
 letters, digits, and supported punctuation. [SQS SendMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html#API_SendMessage_RequestParameters)
 
+Strings and symbols set constant keys. Use a proc, as above, to compute
+a key from the job's arguments.
+
 Moving to another queue breaks the original ordering. `set(queue: :orders)`
 selects Standard and raises `InvalidDispatch` for the example above because
 it supplies a deduplication key.
@@ -100,10 +103,8 @@ from delaying other customers. Jobs in a group can run in parallel.
 
 ```ruby
 class CustomerReportJob < ApplicationJob
-  include ManagedQueues::MessageAttributes
-
   queue_as :reports
-  message_group_id { "customer-#{arguments.first}" }
+  fair_group { "customer-#{arguments.first}" }
 
   def perform(customer_id, report_id)
     Rails.logger.info("Generating report #{report_id} for customer #{customer_id}")
@@ -114,8 +115,13 @@ CustomerReportJob.perform_later(7, 41)
 CustomerReportJob.perform_later(8, 42)
 ```
 
+`fair_group` takes a value or block and follows the same key rules.
+Pass `nil` to clear it. Declare `fair_group` after `fifo_settings` when
+a class needs both settings. `fifo_settings` clears an earlier or inherited
+fair group. A FIFO enqueue uses its FIFO group or the queue name.
+
 Standard retries and resumed Continuations reuse the saved group.
-A retry that moves from FIFO to Standard drops the FIFO keys.
+A retry that moves from FIFO to Standard carries no group.
 
 ### Continuations
 
@@ -210,12 +216,15 @@ set the list with `ManagedQueues.configure`.
 ## Migrate from laravel-cloud-rails
 
 Start with empty queues or pause producers and drain with the old
-workers. Keep old Failed Jobs separate. Replace
-`include LaravelCloud::Queue::MessageAttributes` with
-`include ManagedQueues::MessageAttributes`. Keep your
-Standard `message_group_id` settings. Older messages without a saved group
-retry without a tenant key. Confirm the new worker command and Agent
-access before switching producers to `:managed_queues`.
+workers. Keep old Failed Jobs separate.
+
+Remove `include LaravelCloud::Queue::MessageAttributes` from your jobs.
+For Standard queues, change `message_group_id` to `fair_group`. Older
+messages without a saved group retry without a tenant key. For FIFO,
+use `fifo_settings` with the same group and deduplication keys.
+
+Confirm the new worker command and Agent access before switching
+producers from `:cloud` to `:managed_queues`.
 
 To roll back, pause producers, drain with the new workers, then restore
 the old adapter and worker.
