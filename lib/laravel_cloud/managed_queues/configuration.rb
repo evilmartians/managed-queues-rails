@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "uri"
 
 module LaravelCloud
   module ManagedQueues
@@ -20,8 +21,7 @@ module LaravelCloud
         connection = section(config, "connection")
         agent = section(config, "agent")
 
-        prefix = nonempty_string(connection["prefix"])
-        @prefix = nonempty_string(prefix&.sub(%r{/+\z}, ""))
+        @prefix = parse_sqs_prefix(connection["prefix"])
         @suffix = connection["suffix"].to_s
         @default_queue = default_queue_name(connection, config)
         @region = nonempty_string(connection["region"]) || "us-east-1"
@@ -48,7 +48,9 @@ module LaravelCloud
       end
 
       def validate_sqs_prefix!
-        raise ConfigurationError, "#{ENV_KEY} must provide an SQS connection prefix" unless @prefix
+        return if @prefix
+
+        raise ConfigurationError, "#{ENV_KEY} must provide an HTTP or HTTPS SQS connection prefix", cause: nil
       end
 
       def queue_name(queue_url)
@@ -63,6 +65,16 @@ module LaravelCloud
       end
 
       private
+
+      def parse_sqs_prefix(value)
+        return unless value.is_a?(String)
+
+        prefix = value.sub(%r{/+\z}, "")
+        uri = URI.parse(prefix)
+        prefix if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+      rescue URI::InvalidURIError
+        nil
+      end
 
       def default_queue_name(connection, config)
         nonempty_string(connection["queue"]) || nonempty_string(config["queue"]) || "default"

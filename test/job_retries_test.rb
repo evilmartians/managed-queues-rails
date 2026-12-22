@@ -6,12 +6,12 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
   class MixedJob < ReportJob
     include LaravelCloud::ManagedQueues::MessageAttributes
 
-    message_group_id { arguments.first.fetch("tags").first }
+    message_group_id { arguments.first }
     retry_on ArgumentError, wait: 11, jitter: 0, attempts: 2, queue: "slow"
 
-    def perform(report)
+    def perform(tenant)
       super
-      report.fetch("tags").first << "-#{executions}"
+      tenant << "-#{executions}"
       raise ArgumentError if executions.even?
 
       raise "worker retry"
@@ -48,22 +48,26 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     def perform(child = false)
       return if child
 
-      self.class.perform_later(true)
-      report_with_same_id(42).enqueue
-      ActiveJob.perform_all_later(self.class.new(true), report_with_same_id(43))
-      mixed = [self.class.new(true), dup]
-      mixed.each do |job|
-        job.define_singleton_method(:serialize) { raise "Mixed batch entry was serialized" }
-      end
-      ActiveJob.perform_all_later(mixed)
-    end
-
-    private
-
-    def report_with_same_id(report_id)
-      report = ManagedQueuesTestCase::ReportJob.new(report_id)
+      report = ManagedQueuesTestCase::ReportJob.new(42)
       report.job_id = job_id
-      report
+      self.class.perform_later(true)
+      report.dup.enqueue
+      ActiveJob.perform_all_later(self.class.new(true), report)
+    end
+  end
+
+  class MixedBatchJob < ActiveJob::Base
+    def perform
+      unserializable = ManagedQueuesTestCase::ReportJob.new(Object.new)
+      ActiveJob.perform_all_later(unserializable, dup)
+    end
+  end
+
+  class ParentWithInvalidChildJob < ActiveJob::Base
+    INVALID_ARGUMENT = "private child value\xff"
+
+    def perform
+      ManagedQueuesTestCase::ReportJob.perform_later(INVALID_ARGUMENT)
     end
   end
 
@@ -78,61 +82,64 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     end
   end
 
-  class FiberJob < ActiveJob::Base
-    retry_on RuntimeError, wait: 0, attempts: 3
-    around_enqueue { |_, enqueue| Fiber.new { enqueue.call }.resume }
-
+  class FailingJob < ActiveJob::Base
     def perform
-      raise "retry"
+      raise "worker retry"
     end
   end
 
-  it "keeps Rails changes across a move and restores worker inputs until Rails retries are exhausted" do
-    start_log
-    enqueued_at = Time.utc(2026, 1, 1)
-    retry_at = enqueued_at + 30
-    job = Time.stub(:now, enqueued_at) { MixedJob.perform_later("tags" => ["original"]) }
-    Time.stub(:now, retry_at) do
-      assert_equal [CLOSED] * 4, run_jobs(4, tries: 4, backoff: 7)
-    end
+  class FiberJob < FailingJob
+    retry_on RuntimeError, wait: 0, attempts: 3
+    around_enqueue { |_, enqueue| Fiber.new { enqueue.call }.resume }
+  end
+
+  before { start_log }
+
+  it "keeps Rails changes across a queue move and restores worker inputs until retry exhaustion" do
+    now = Time.utc(2026, 1, 1)
+    job = Time.stub(:now, now - 30) { MixedJob.perform_later("original") }
+    Time.stub(:now, now) { assert_equal [CLOSED] * 4, run_jobs(4, tries: 4, backoff: 7) }
 
     assert_equal [1, 2, 3, 4], @runs.map(&:executions)
     assert_equal [job.job_id], @runs.map(&:job_id).uniq
     assert_equal %w[m0 m1 m2 m3], @runs.map(&:provider_job_id)
+    assert_equal ["original"] * 4, sends.pluck(:message_group_id)
     assert_equal [["#{PREFIX}/reports-lab", 7], ["#{PREFIX}/slow-lab", 11], ["#{PREFIX}/slow-lab", 7]],
                  sends.drop(1).pluck(:queue_url, :delay_seconds)
-    assert_equal ["original"] * 4, sends.pluck(:message_group_id)
 
-    first_worker_retry, rails_move, last_worker_retry = (1..3).map { |index| payload(index) }
-    assert_equal [1, 1, 2], [first_worker_retry, rails_move, last_worker_retry].pluck("worker_retries")
-    assert_equal ["original"], first_worker_retry.dig("data", "arguments", 0, "tags")
-    assert_equal ["original-2"], rails_move.dig("data", "arguments", 0, "tags")
-    assert_equal ["original-2"], last_worker_retry.dig("data", "arguments", 0, "tags")
-    assert_equal [1], last_worker_retry.dig("data", "exception_executions").values
-    [first_worker_retry, last_worker_retry].each do |retry_body|
-      assert_equal [retry_at.iso8601(9), (retry_at + 7).iso8601(9)],
-                   retry_body.fetch("data").values_at("enqueued_at", "scheduled_at")
-    end
-    assert_equal (retry_at + 11).iso8601(9), rails_move.dig("data", "scheduled_at")
+    retries = (1..3).map { |index| payload(index) }
+    assert_equal [1, 1, 2], retries.pluck("worker_retries")
+    data = retries.pluck("data")
+    assert_equal [["original"], ["original-2"], ["original-2"]], data.pluck("arguments")
+    assert_equal [1], data.last.fetch("exception_executions").values
+    assert_equal [now.iso8601(9)] * 2, [data.first, data.last].pluck("enqueued_at")
+    assert_equal [7, 11, 7].map { |delay| (now + delay).iso8601(9) }, data.pluck("scheduled_at")
 
     failed = failure
     assert_includes failed.fetch("exception_preview"), "ArgumentError"
-    failed_data = JSON.parse(failed.fetch("payload")).fetch("data")
-    assert_equal ["original-2"], failed_data.dig("arguments", 0, "tags")
-    assert_equal 2, failed_data.fetch("app_attempt")
+    replay = JSON.parse(failed.fetch("payload")).fetch("data")
+    assert_equal [["original-2"], 2], replay.values_at("arguments", "app_attempt")
   end
 
   it "allows a corrected destination after a confirmed rejection" do
-    RetryTwiceJob.perform_later
-    @sqs.stub_responses(:send_message, "AccessDenied", {message_id: "accepted"})
-
-    assert_equal [CLOSED], run_jobs(tries: 3)
-    assert_equal 3, sends.size
-    assert_equal "#{PREFIX}/later-lab", sends.last.fetch(:queue_url)
+    rejections = [
+      "InvalidMessageContents",
+      sqs_rejection("AWS.SimpleQueueService.NonExistentQueue", "com.amazonaws.sqs#QueueDoesNotExist"),
+      sqs_rejection("InvalidParameterValue")
+    ]
+    accepted = {message_id: "accepted"}
+    rejections.each do |rejection|
+      @sqs.stub_responses(:send_message, accepted, rejection, accepted)
+      original = sends.size
+      RetryTwiceJob.perform_later
+      assert_equal [CLOSED], deliver(delivery(original), tries: 3)
+      assert_equal ["#{PREFIX}/slow-lab", "#{PREFIX}/later-lab"], sends.drop(original + 1).pluck(:queue_url)
+    end
+    refute_includes event_types, "failed_job"
+    refute_includes @diagnostics.string, "replacement was accepted"
   end
 
   it "keeps the first replacement despite a class alias and a callback error" do
-    start_log
     CallbackJob.perform_later
     original = delivery { |data| data["job_class"] = "#{self.class}::OldJob" }
 
@@ -149,49 +156,59 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     assert_equal [3], sends.drop(1).pluck(:delay_seconds)
   end
 
-  it "allows new children during perform but refuses to batch the running job" do
-    start_log
+  it "treats jobs matching just the parent's class or ID as independent" do
     @sqs.stub_responses(:send_message_batch, successful_batch)
-    parent = ParentJob.perform_later
-    run_jobs
+    ParentJob.perform_later
+
+    assert_equal [CLOSED], deliver(delivery)
     assert_equal 4, sends.size
-    refute_equal parent.job_id, payload(1).dig("data", "job_id")
-    assert_equal parent.job_id, payload(2).dig("data", "job_id")
-    children = sends.last.fetch(:entries).map { |entry| JSON.parse(entry.fetch(:message_body)).fetch("data") }
-    assert_equal [ParentJob.name, ReportJob.name], children.pluck("job_class")
-    refute_equal parent.job_id, children.first.fetch("job_id")
-    assert_equal parent.job_id, children.last.fetch("job_id")
-    assert_includes failure.fetch("exception_preview"), Queues::InvalidDispatch.name
+    assert_equal 2, sends.last.fetch(:entries).size
+    assert_equal "processed", event_types.last
+  end
+
+  it "rejects a batch with a copy of the running job before serialization" do
+    MixedBatchJob.perform_later
+    assert_equal [CLOSED], deliver(delivery)
+    assert_equal 1, sends.size
+    assert_includes failure.fetch("exception_preview"), "Use retry_job to reschedule"
   end
 
   it "sends neither retry when serialize requests another queue" do
-    start_log
     NestedRetryJob.perform_later
-    assert_equal [CLOSED], run_jobs(tries: 3)
+    assert_equal [CLOSED], deliver(delivery, tries: 3)
     assert_equal 1, sends.size
-    assert_includes failure.fetch("exception_preview"), "ActiveJob::EnqueueError"
+    assert_match(/ActiveJob::EnqueueError: .*serialization/i, failure.fetch("exception_preview"))
   end
 
-  it "closes rejected worker and Rails retries, including across Fibers" do
-    start_log
-    MixedJob.perform_later("tags" => ["original"])
-    FiberJob.perform_later
-    @sqs.stub_responses(:send_message, "AccessDenied")
+  it "fails the parent once when a child has an unreadable payload" do
+    error = assert_raises(Queues::InvalidDispatch) do
+      ReportJob.perform_later(ParentWithInvalidChildJob::INVALID_ARGUMENT)
+    end
+    refute_includes error.full_message, "private child value"
+    assert_nil error.cause
 
-    assert_equal [CLOSED, CLOSED], run_jobs(2, tries: 3)
-    assert_equal 4, sends.size
-    failures = events.select { |event| event["_cloud_event"] == "failed_job" }
-    assert_equal 2, failures.size
-    worker_failure, rails_failure = failures
-    assert_match(/RuntimeError: .*AccessDenied/, worker_failure.fetch("exception_preview"))
-    assert_includes worker_failure.fetch("exception"), "RuntimeError: worker retry"
-    assert_match(/job_retries_test\.rb:\d+:in .*perform/, worker_failure.fetch("exception"))
-    assert_match(/ActiveJob::EnqueueError: .*AccessDenied/, rails_failure.fetch("exception_preview"))
+    ParentWithInvalidChildJob.perform_later
+    assert_equal [CLOSED], deliver(delivery, tries: 3)
+    assert_equal 1, sends.size
+    exception = failure.fetch("exception")
+    assert_includes exception, Queues::InvalidDispatch.name
+    refute_includes exception, "private child value"
+  end
+
+  it "keeps the original exception when SQS rejects a worker retry" do
+    failed = reject_retry(FailingJob.new)
+    assert_match(/RuntimeError: .*AccessDenied/, failed.fetch("exception_preview"))
+    assert_includes failed.fetch("exception"), "RuntimeError: worker retry"
+    assert_match(/job_retries_test\.rb:\d+:in .*perform/, failed.fetch("exception"))
     assert_includes @diagnostics.string, "worker retry failed job_error=RuntimeError"
   end
 
+  it "records a rejected Rails retry even when enqueued in another Fiber" do
+    failed = reject_retry(FiberJob.new)
+    assert_match(/ActiveJob::EnqueueError: .*AccessDenied/, failed.fetch("exception_preview"))
+  end
+
   it "retries a missing class without starting a Rails attempt" do
-    start_log
     ReportJob.perform_later(42)
     missing = delivery { |data| data["job_class"] = "MissingReportJob" }
     assert_equal [CLOSED], deliver(missing, tries: 2)
@@ -199,6 +216,23 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     log = events
     assert_equal %w[queued queued released failed_job failed], event_types(log)
     assert_equal 0, failure(log).fetch("attempts")
+  end
+
+  private
+
+  def sqs_rejection(code, type = code)
+    {
+      status_code: 400,
+      headers: {"content-type" => "application/x-amz-json-1.0", "x-amzn-query-error" => "#{code};Sender"},
+      body: JSON.generate("__type" => type, "message" => "synthetic")
+    }
+  end
+
+  def reject_retry(job)
+    job.enqueue
+    @sqs.stub_responses(:send_message, "AccessDenied")
+    assert_equal [CLOSED], deliver(delivery, tries: 3)
     assert_equal 2, sends.size
+    failure
   end
 end

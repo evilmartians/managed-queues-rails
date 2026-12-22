@@ -2,10 +2,15 @@
 
 module LaravelCloud
   module ManagedQueues
-    # A FIFO release is provisional until /result. A confirmed or uncertain send
-    # cannot be undone by a later Rails handler or an escaping exception.
+    # @retry_decision tells us whether another retry is safe.
+    # nil              The worker may still retry a failed job.
+    # :pending_release A FIFO retry can still change or be cancelled before /result.
+    # :accepted        SQS accepted the replacement. We can't take it back.
+    # :uncertain       SQS may have accepted it. Don't send another copy.
+    # :no_worker_retry The worker won't retry. A Rails handler still can.
     class Execution
       KEY = :activejob_laravel_cloud_execution
+      JOB_ERRORS = [StandardError, ScriptError, SystemStackError].freeze
       TERMINAL_EVENTS = /\A(?:retry_stopped|discard)\.active_job\z/
 
       attr_reader :job_id, :job_class_name, :worker, :worker_retries, :fifo_queue_url, :receive_count, :fair_group_id
@@ -75,7 +80,7 @@ module LaravelCloud
         begin
           Thread.current.thread_variable_set(KEY, self)
           ActiveJob::Base.execute(data)
-        rescue StandardError => error
+        rescue *JOB_ERRORS => error
           @error = error
           raise
         ensure
@@ -102,7 +107,8 @@ module LaravelCloud
         end
       end
 
-      # Rails can swallow the nested enqueue error after changing the outer job's queue or priority.
+      # A nested retry_job during serialization can change the queue. Rails can
+      # swallow the inner error, so reject the outer retry too.
       def check_serialization!
         raise ActiveJob::EnqueueError, "Cannot retry a job during its own serialization" if @dispatching == :conflict
       end

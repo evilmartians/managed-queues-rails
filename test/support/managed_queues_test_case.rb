@@ -71,11 +71,17 @@ class ManagedQueuesTestCase < Minitest::Spec
   end
 
   def delivery(index = 0, count: 1, retries: nil)
-    body = payload(index)
-    body["worker_retries"] = retries if retries
-    yield body.fetch("data") if block_given?
+    request = sends.fetch(index)
+    body = request.fetch(:message_body)
+    if retries || block_given?
+      envelope = JSON.parse(body)
+      envelope["worker_retries"] = retries if retries
+      yield envelope.fetch("data") if block_given?
+      body = JSON.generate(envelope)
+    end
+
     {"messageId" => "m#{index}", "receiptHandle" => "receipt-#{index}-#{count}",
-     "queueUrl" => sends.fetch(index).fetch(:queue_url), "body" => JSON.generate(body),
+     "queueUrl" => request.fetch(:queue_url), "body" => body,
      "attributes" => {"ApproximateReceiveCount" => count.to_s}}
   end
 
@@ -96,6 +102,7 @@ class ManagedQueuesTestCase < Minitest::Spec
     agent.results
   end
 
+  # Use deliver for failed sends. The SDK records rejected requests too.
   def run_jobs(limit = 1, **options)
     index = -1
     agent = start_agent do

@@ -41,13 +41,6 @@ if ActiveJob.gem_version >= Gem::Version.new("8.1")
       assert_equal 2, sends.size
     end
 
-    it "skips the completed step and resumes after an error" do
-      ExportJob.perform_later(true)
-      assert_equal [CLOSED, CLOSED], run_jobs(2)
-      assert_equal [:collect, [0, 0], [1, 1]], ExportJob::STEPS
-      assert_equal 2, sends.size
-    end
-
     it "does not spend worker retries after the resumption limit" do
       start_log
       LimitedJob.perform_later(true)

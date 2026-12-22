@@ -65,7 +65,9 @@ module TestSockets
       return [@next_status, ""] if @next_status != 200
 
       item = @poll.call
-      item ? [200, JSON.generate(item)] : [204, ""]
+      return [204, ""] unless item
+
+      [200, item.is_a?(String) ? item : JSON.generate(item)]
     end
   end
 end

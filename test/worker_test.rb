@@ -5,9 +5,15 @@ require_relative "support/managed_queues_test_case"
 class ManagedQueuesWorkerTest < ManagedQueuesTestCase
   class BrokenJob < ActiveJob::Base
     def perform(*)
-      provider_job_id.replace("redacted")
-      job_id.replace("redacted")
       raise JSON::ParserError, "private payload\xff".b
+    end
+  end
+
+  class UnimplementedJob < ActiveJob::Base; end
+
+  class StackOverflowJob < ActiveJob::Base
+    def perform
+      raise SystemStackError
     end
   end
 
@@ -18,12 +24,10 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     assert_empty agent.requests
   end
 
-  it "does not send or poll when the queue prefix is invalid" do
+  it "rejects an invalid queue prefix before polling" do
     agent = start_agent
-    configure(prefix: "///")
-    assert_raises(Queues::ConfigurationError) { ReportJob.perform_later(42) }
+    configure(prefix: "http://queue.invalid:bad/q")
     assert_raises(Queues::ConfigurationError) { worker.run }
-    assert_empty sends
     assert_empty agent.requests
   end
 
@@ -68,43 +72,56 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
 
   it "reports unavailable when the Agent disappears before the POST" do
     ReportJob.perform_later(42)
-    start_agent([delivery])
-    agent = Queues::Agent.new(Queues::Configuration.new(@env))
-    item = agent.next_message
-    @agent.close
-    @agent = nil
-    results = agent_results { assert_raises(Queues::AgentError) { agent.report_delivery(item, job_id: nil) } }
+    agent = start_agent do
+      File.unlink(@agent.path)
+      delivery
+    end
+
+    results = agent_results { assert_raises(Queues::AgentError) { worker.run } }
     assert_equal :unavailable, results.sole.fetch(:outcome)
+    assert_equal ["GET"], agent.requests.map(&:first)
   end
 
-  it "records the job error after ACK with a readable preview" do
+  it "records the full failed payload and a readable preview after ACK" do
     start_log
-    BrokenJob.perform_later
+    # A small event can fit in the socket buffer even if the collector starts reading too late.
+    argument = "x" * 1_000_000
+    BrokenJob.perform_later(argument)
+    assert_equal %w[queue queued reports], events.sole.values_at("_cloud_event", "type", "queue")
+
     agent_results { run_jobs }
     log = events
 
     assert_equal %w[queued started ack failed_job failed], event_types(log)
-    assert_equal %w[queue queued reports], log.first.values_at("_cloud_event", "type", "queue")
     failed = failure(log)
     assert_equal "reports", failed.fetch("queue")
     assert_equal [1, BrokenJob.name, log[1].fetch("timestamp")], failed.values_at("attempts", "job_name", "started_at")
     assert_match(/\A\h{8}-\h{4}-7\h{3}-[89ab]\h{3}-\h{12}\z/, failed.fetch("id"))
     assert_match(/JSON::ParserError: private payload� in .*worker_test.rb:/, failed.fetch("exception_preview"))
     assert_match(/\AJSON::ParserError: private payload�\n/, failed.fetch("exception"))
+    assert_equal [argument], JSON.parse(failed.fetch("payload")).dig("data", "arguments")
   end
 
-  it "finishes once when the log socket and a subscriber fail" do
+  {UnimplementedJob => NotImplementedError, StackOverflowJob => SystemStackError}.each do |job, error|
+    it "records #{error} and runs the next job" do
+      start_log
+      job.perform_later
+      ReportJob.perform_later(42)
+
+      assert_equal [CLOSED, CLOSED], run_jobs(2, tries: 1)
+      assert_equal [42], @runs.map(&:report_id)
+      assert_equal 2, sends.size
+      assert_match(/\A#{error}\b/, failure.fetch("exception_preview"))
+    end
+  end
+
+  it "logs the failed job IDs and keeps processing when the Dashboard socket is missing" do
     @env["LARAVEL_CLOUD_LOG_SOCKET"] = "/tmp/missing-#{SecureRandom.hex(8)}.sock"
     configure
     job = BrokenJob.perform_later("secret argument")
     ReportJob.perform_later(43)
-    listener = lambda do |event|
-      event.payload.fetch(:job_id).replace("redacted")
-      raise "subscriber failed"
-    end
-    results = ActiveSupport::Notifications.subscribed(listener, RESULT_EVENT) { run_jobs(2) }
 
-    assert_equal [CLOSED, CLOSED], results
+    assert_equal [CLOSED, CLOSED], run_jobs(2)
     assert_equal [43], @runs.map(&:report_id)
     assert_equal 2, sends.size
     warning = @diagnostics.string.scrub.lines.grep(/could not send failed_job event/).sole

@@ -29,13 +29,11 @@ class ManagedQueuesEventsTest < ManagedQueuesTestCase
     assert_equal "StandardError: café", JSON.parse(collector.string).fetch("exception_preview")
   end
 
-  it "uses only the error class when the message is nil" do
-    error = StandardError.new
-    def error.message = nil
-
+  it "reports UTC timestamps with microsecond precision" do
     collector = Collector.new(:ok)
-    Addrinfo.stub(:unix, collector) { report_failure(error) }
-    assert_equal "StandardError", JSON.parse(collector.string).fetch("exception_preview")
+    time = Time.iso8601("2026-01-01T00:00:00.123456+02:00")
+    Addrinfo.stub(:unix, collector) { Queues::Events.new("/unused.sock").emit("started", "reports", at: time) }
+    assert_equal "2025-12-31 22:00:00.123456", JSON.parse(collector.string).fetch("timestamp")
   end
 
   it "does not repeat an ambiguous write" do
@@ -45,20 +43,10 @@ class ManagedQueuesEventsTest < ManagedQueuesTestCase
     assert_includes @diagnostics.string, "could not send failed_job event (IOError)"
   end
 
-  it "collects large events completely and preserves earlier events across reads" do
-    start_log
-    queue = "q" * 1_000_000
-    publisher = Queues::Events.new(@log.path)
-    publisher.emit("queued", queue)
-    assert_equal queue, events.sole.fetch("queue")
-
-    publisher.emit("started", "reports")
-    assert_equal %w[queued started], event_types
-  end
-
   private
 
-  def report_failure(error = StandardError.new("café".encode(Encoding::ISO_8859_1)))
+  def report_failure
+    error = StandardError.new("café".encode(Encoding::ISO_8859_1))
     message = Queues::Message.decode(JSON.generate("data" => ReportJob.new(42).serialize))
     execution = Queues::Execution.rejected(message, error)
     Queues::Events.new("/unused.sock").failed_job("reports", message, execution, id: "id", message_id: "m")

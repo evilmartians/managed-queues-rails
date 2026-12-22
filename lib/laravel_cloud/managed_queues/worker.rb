@@ -101,7 +101,7 @@ module LaravelCloud
           execution.perform(message.execution_data(delivery.message_id))
         end
         execution
-      rescue StandardError => error
+      rescue *Execution::JOB_ERRORS => error
         # Rails must see the escaping job exception. A reloader failure still stops the worker.
         return execution if execution&.error.equal?(error)
 
@@ -109,6 +109,7 @@ module LaravelCloud
       end
 
       def with_reloader(&block)
+        # Job classes and their adapters may change between deliveries.
         reloader = Rails.application&.reloader if defined?(Rails) && Rails.respond_to?(:application)
         reloader ? reloader.wrap(&block) : yield
       end
@@ -185,12 +186,15 @@ module LaravelCloud
       end
 
       def warn_execution(delivery, execution, outcome)
-        return unless execution.error
+        error = execution.error
+        return unless error
+
+        # Terminal failures already go to the Dashboard when a log socket is configured.
         return if outcome != :released && @config.log_socket
 
         reason = (outcome == :released) ? "job had an error after its replacement was accepted" : "job failed"
         ManagedQueues.log_warning(
-          "#{reason} (#{execution.error.class}) #{delivery.diagnostic_fields} job_id=#{execution.job_id.inspect}"
+          "#{reason} (#{error.class}) #{delivery.diagnostic_fields} job_id=#{execution.job_id.inspect}"
         )
       end
     end

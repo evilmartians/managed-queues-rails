@@ -33,7 +33,7 @@ class ManagedQueuesCLITest < ManagedQueuesTestCase
       agent = start_agent([delivery])
       stop = ->(_) { Signal.trap(signal, "DEFAULT").call }
 
-      ActiveSupport::Notifications.subscribed(stop, "perform_start.active_job") { run_cli }
+      ActiveSupport::Notifications.subscribed(stop, "perform_start.active_job") { start_worker }
 
       assert_equal [42], @runs.map(&:report_id)
       assert_equal %w[GET POST], agent.requests.map(&:first)
@@ -46,13 +46,7 @@ class ManagedQueuesCLITest < ManagedQueuesTestCase
 
   private
 
-  def run_cli
-    Dir.mktmpdir do |root|
-      Dir.mkdir("#{root}/config")
-      File.write("#{root}/config/environment.rb", "")
-      Dir.chdir(root) do
-        Queues::Worker.stub(:new, worker) { CLI.run(%w[work --max-jobs 2]) }
-      end
-    end
+  def start_worker
+    Queues::Worker.stub(:new, worker) { CLI.start(max_jobs: 2) }
   end
 end

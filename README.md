@@ -62,6 +62,8 @@ sends follow the AWS SDK retry settings.
 
 Batch new jobs from `perform`. Use `retry_job` for the running job itself.
 Including it in a batch raises `LaravelCloud::ManagedQueues::InvalidDispatch`.
+If you override `serialize`, keep the fields and types the worker expects.
+The adapter checks the encoded body before sending.
 
 ### FIFO
 
@@ -194,6 +196,12 @@ and workers need `connection.prefix`. Workers also need the enabled Agent
 and its Unix socket. For missing Dashboard events, check
 `LARAVEL_CLOUD_LOG_SOCKET` and subscribe to `agent_result.laravel_cloud`
 to inspect ACK outcomes.
+
+The worker acknowledges and skips a JSON syntax error inside a valid
+delivery. It stops before ACK on unsupported job schemas or an invalid
+Agent response. An unsupported schema can block its FIFO group. If the error
+recurs, align the producer and worker job formats, then check Failed Jobs
+for deliveries over the limit.
 
 Set `config.managed_queues.allowed_job_classes` to exact class names.
 `nil` permits any Active Job class and `[]` denies all. Outside Rails,

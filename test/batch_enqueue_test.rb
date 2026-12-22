@@ -29,11 +29,9 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     assert_equal %w[tenant-0 tenant-1], first_two.pluck(:message_group_id)
     assert_equal ["#{PREFIX}/reports-lab", "#{PREFIX}/reports-lab", "#{PREFIX}/other-lab"], sends.pluck(:queue_url)
     assert_equal [10, 2, 1], sends.pluck(:entries).map(&:size)
-    assert (jobs + [other]).all?(&:successfully_enqueued?)
-    arguments = sends.flat_map { |request| request.fetch(:entries) }.map do |entry|
-      JSON.parse(entry.fetch(:message_body)).dig("data", "arguments")
-    end
-    assert_equal [*(0...12), 42], arguments.flatten
+    entries = sends.pluck(:entries).flatten
+    ids = entries.map { |entry| JSON.parse(entry.fetch(:message_body)).dig("data", "arguments", 0) }
+    assert_equal [*(0...12), 42], ids
   end
 
   it "validates later jobs before sending the first one" do
@@ -44,6 +42,9 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     assert_raises(Queues::InvalidDispatch) { ActiveJob.perform_all_later(first, late) }
     assert_raises(ActiveJob::EnqueueError) { ActiveJob.perform_all_later(first, SerializationRefusedJob.new(2)) }
     assert_raises(Queues::InvalidDispatch) { ActiveJob.perform_all_later(first, ReportJob.new("x" * 1_048_576)) }
+    invalid = ReportJob.new(2).set(queue: "")
+    assert_raises(Queues::InvalidDispatch) { ActiveJob.perform_all_later(first, invalid) }
+
     assert_empty sends
     assert_empty events
   end
@@ -92,8 +93,8 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     assert_equal ["#{PREFIX}/orders-lab.fifo", "#{PREFIX}/other-lab.fifo"], sends.pluck(:queue_url)
     assert_equal fifo[1, 9], fifo.select(&:successfully_enqueued?)
     assert_predicate other, :successfully_enqueued?
+    assert_nil fifo.last.provider_job_id
     fifo.last(2).each do |job|
-      assert_nil job.provider_job_id
       assert_instance_of ActiveJob::EnqueueError, job.enqueue_error
       assert_includes job.enqueue_error.message, "skipped"
     end
@@ -127,7 +128,6 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     assert_instance_of ActiveJob::EnqueueError, errors[1]
     assert_includes errors[1].message, "InvalidMessageContents"
     refute_includes errors[1].message, "private payload"
-    assert_nil errors.last
     assert_equal [2], counts
     assert_equal %w[queued queued], event_types
   end

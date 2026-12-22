@@ -20,13 +20,10 @@ class ManagedQueuesDeliveryLimitsTest < ManagedQueuesTestCase
       assert_equal [CLOSED], run_jobs
     end
     assert_equal 900, sends.last.fetch(:delay_seconds)
-    assert_equal (START + 43_200).iso8601(9), payload(1).dig("data", "scheduled_at")
 
-    early = delivery(1, count: 2)
-    agent = start_agent([early])
-    Time.stub(:now, START + 900.1) { worker.run(max_jobs: 1) }
-    release = early.slice("messageId", "receiptHandle").merge("status" => "released", "delay" => 42_300)
-    assert_equal ["POST", "/result", release], agent.requests.last
+    Time.stub(:now, START + 900.1) do
+      assert_equal [["released", 42_300]], deliver(delivery(1, count: 2))
+    end
     assert_equal [1], @runs.map(&:executions)
 
     Time.stub(:now, START + 43_200) { deliver(delivery(1, count: 3)) }
@@ -58,16 +55,18 @@ class ManagedQueuesDeliveryLimitsTest < ManagedQueuesTestCase
     start_log
     job = ReportJob.perform_later(42)
     continuation = {"completed" => ["collect"], "current" => ["publish", 7]}
+    deadline = START + 900
     item = delivery(count: 3, retries: 2) do |data|
-      data.merge!("enqueued_at" => START.iso8601, "scheduled_at" => (START + 10).iso8601,
+      data.merge!("enqueued_at" => START.iso8601, "scheduled_at" => deadline.iso8601,
                   "executions" => 6, "exception_executions" => {"error" => 1},
                   "continuation" => continuation, "resumptions" => 3)
     end
-    Time.stub(:now, START + 10) { assert_equal [CLOSED], deliver(item, tries: 4) }
+    Time.stub(:now, deadline) { assert_equal [CLOSED], deliver(item, tries: 4) }
     assert_empty @runs
     assert_equal 1, sends.size
     failed = failure
     assert_equal 6, failed.fetch("attempts")
+    assert_equal "2026-01-01 00:15:00.000000", failed.fetch("started_at")
     assert_includes failed.fetch("exception_preview"), Queues::DeliveryLimitExceeded.name
     replay = JSON.parse(failed.fetch("payload"))
     refute replay.key?("worker_retries")

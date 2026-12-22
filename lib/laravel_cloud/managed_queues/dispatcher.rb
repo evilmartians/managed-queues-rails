@@ -50,7 +50,7 @@ module LaravelCloud
         # An explicit zero overrides the queue's default delay.
         params = {queue_url: delivery.queue_url, message_body: body, delay_seconds: backoff}
         params[:message_group_id] = message.fair_group_id if message.fair_group_id
-        send_message(execution, queue: delivery.queue, **params)
+        send_message(execution, queue: delivery.queue, worker_retry: true, **params)
       rescue ActiveJob::EnqueueError => error
         ManagedQueues.log_warning(
           "worker retry failed job_error=#{execution.error.class} send_error=#{error.cause.class} " \
@@ -98,16 +98,15 @@ module LaravelCloud
         PreparedDispatch.new(job:, queue:, queue_url:, params: {message_body: body, **attributes}, release_delay: nil)
       end
 
-      def send_message(execution, queue:, job: nil, **params)
+      def send_message(execution, queue:, job: nil, worker_retry: false, **params)
         # FIFO releases need no credentials. Keep the lock off the network send.
         client = @client_lock.synchronize { @sqs ||= Aws::SQS::Client.new(**@config.sqs_options) }
         response = client.send_message(**params)
       rescue StandardError => cause
         error = ActiveJob::EnqueueError.new("Managed Queues could not send the job (#{cause.class})")
         if execution
-          # Client setup can fail before SendMessage has had a chance to run.
           uncertain = !client.nil? && !send_rejected?(cause)
-          execution.enqueue_failed!(error, uncertain:, worker_retry: job.nil?)
+          execution.enqueue_failed!(error, uncertain:, worker_retry:)
         end
         raise error
       else
@@ -116,21 +115,51 @@ module LaravelCloud
         @events.emit("queued", queue)
       end
 
+      # Only a clear rejection on the first attempt makes another send safe.
+      # An earlier attempt may have succeeded even if the SDK later reports an error.
       def send_rejected?(error)
         return false unless error.is_a?(Aws::SQS::Errors::ServiceError)
 
         request = error.context
-        return false if request&.retries != 0
+        return false if request&.operation_name != :send_message || request.retries != 0
         return false unless (400..499).cover?(request.http_response&.status_code)
 
         # AccessDenied is shared across operations and is generated dynamically by the SDK.
         return true if error.code == "AccessDenied"
+        return false if error.code == "RequestTimeout"
 
-        request.operation&.errors&.any? { |reference| reference.shape.name == error.code }
+        response_rejected?(request, error.code)
+      end
+
+      def response_rejected?(request, code)
+        response = request.http_response
+        sender = response.headers["x-amzn-query-error"].to_s.end_with?(";Sender")
+        if code == "InvalidParameterValue" || code == "MissingParameter"
+          return response.status_code == 400 && sender
+        end
+
+        names = Array(request.operation&.errors).map { |reference| reference.shape.name }
+        names.include?(code) || (sender && names.include?(query_error_type(response)))
+      end
+
+      def query_error_type(response)
+        # The SDK uses the Query code from the header. The JSON type names the modeled error.
+        body = response.body_contents
+        return unless body.is_a?(String)
+
+        data = JSON.parse(body)
+        type = data["__type"] if data.is_a?(Hash)
+        type.rpartition("#").last if type.is_a?(String)
+      rescue JSON::ParserError, EncodingError, IOError, SystemCallError
+        nil
       end
 
       def queue_for(job, data)
-        queue = data.fetch("queue_name").to_s
+        queue = data["queue_name"]
+        valid_name = queue.is_a?(Symbol) || (queue.is_a?(String) && queue.valid_encoding?)
+        raise InvalidDispatch, "Invalid queue_name in Managed Queues job body", cause: nil unless valid_name
+
+        queue = queue.to_s
         default_queue = job.class.queue_name_from_part(job.class.default_queue_name)
         (queue == default_queue) ? @config.default_queue : queue
       end
@@ -167,7 +196,7 @@ module LaravelCloud
         payload["fair_group_id"] = fair_group_id if fair_group_id
         payload["worker_retries"] = execution.worker_retries if execution&.worker_retries
 
-        JSON.generate(payload)
+        Message.encode(payload)
       end
 
       def fifo_attributes(job, queue, execution, seconds)
@@ -198,9 +227,7 @@ module LaravelCloud
         override = Time.at(timestamp).utc if !timestamp.nil? && timestamp != job.scheduled_at&.to_f
         data = job.serialize
         execution&.check_serialization!
-        unless Message.valid_job_class_name?(data["job_class"])
-          raise InvalidDispatch, "Invalid job class name for Managed Queues"
-        end
+        raise InvalidDispatch, "Invalid job body for Managed Queues", cause: nil unless data.is_a?(Hash)
 
         override ? data.merge("scheduled_at" => override.iso8601(9)) : data
       end
@@ -210,6 +237,8 @@ module LaravelCloud
         return 0 unless scheduled_at
 
         Message.seconds_until(Time.iso8601(scheduled_at), from: Time.iso8601(data.fetch("enqueued_at")))
+      rescue ArgumentError, TypeError, KeyError
+        raise InvalidDispatch, "Invalid job schedule for Managed Queues", cause: nil
       end
     end
   end

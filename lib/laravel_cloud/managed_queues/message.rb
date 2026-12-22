@@ -18,8 +18,15 @@ module LaravelCloud
         (time.to_r - from.to_r).ceil
       end
 
-      def self.valid_job_class_name?(name)
-        name.is_a?(String) && JOB_CLASS_NAME.match?(name)
+      def self.encode(payload)
+        body = JSON.generate(payload)
+        raise InvalidDispatch, "Invalid JSON body for Managed Queues", cause: nil unless decode(body)
+
+        body
+      rescue InvalidDelivery => error
+        raise InvalidDispatch, error.message, cause: nil
+      rescue JSON::GeneratorError, JSON::NestingError
+        raise InvalidDispatch, "Could not encode Managed Queues job body as JSON", cause: nil
       end
 
       # A valid JSON payload with an invalid schema may need a different worker version.
@@ -41,9 +48,8 @@ module LaravelCloud
         read_schedule
 
         @job_class_name = @data["job_class"]
-        unless self.class.valid_job_class_name?(@job_class_name)
-          raise InvalidDelivery, "Invalid delivery has an invalid job class name"
-        end
+        valid_class_name = @job_class_name.is_a?(String) && JOB_CLASS_NAME.match?(@job_class_name)
+        raise InvalidDelivery, "Invalid job_class in Managed Queues job body" unless valid_class_name
 
         @worker_retries = payload["worker_retries"]
         if payload.key?("worker_retries") && !nonnegative_integer?(@worker_retries)
@@ -66,7 +72,7 @@ module LaravelCloud
         @job_class_name.split("::").each do |part|
           break unless Module === klass
 
-          # A registered autoload is a definition. An error while loading it stops the worker.
+          # Only follow constants defined in this namespace, including registered autoloads.
           unless klass.const_defined?(part, false)
             raise MissingJobClass, "Job class #{@job_class_name} is not defined"
           end
@@ -106,7 +112,7 @@ module LaravelCloud
         # Application code can mutate nested objects passed to Active Job.
         payload = JSON.parse(@body)
         data = payload.fetch("data")
-        data["executions"] = attempts if attempts > data["executions"].to_i
+        data["executions"] = attempts if attempts.positive?
         data["enqueued_at"] = at.iso8601(9)
         data["scheduled_at"] = backoff.positive? ? (at + backoff).iso8601(9) : nil
         payload["worker_retries"] = worker_retries.to_i + 1
@@ -134,7 +140,7 @@ module LaravelCloud
         namespace.const_get(name, false)
       rescue StandardError, LoadError, SyntaxError => error
         # The original exception can include source code or payload data.
-        raise JobClassLoadError, "Job class failed to load (#{error.class})", cause: nil
+        raise JobClassLoadError, "Job class #{@job_class_name} failed to load (#{error.class})", cause: nil
       end
 
       def validate_execution_counts
@@ -144,7 +150,7 @@ module LaravelCloud
         end
 
         counts = @data["exception_executions"]
-        return if counts.nil? || (counts.is_a?(Hash) && counts.each_value.all? { |count| nonnegative_integer?(count) })
+        return if counts.nil? || counts.is_a?(Hash)
 
         raise InvalidDelivery, "Invalid exception_executions in Managed Queues job body"
       end

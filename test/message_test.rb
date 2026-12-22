@@ -11,14 +11,20 @@ class ManagedQueuesMessageTest < Minitest::Spec
   class ExportJobV2 < ExportJob; end
 
   it "rejects invalid job data" do
-    invalid = {"queue_name" => "", "job_class" => nil, "enqueued_at" => false,
-               "exception_executions" => {"counter" => -1}}
+    invalid = {"queue_name" => "", "job_class" => nil, "enqueued_at" => false, "job_id" => 42, "arguments" => "invalid",
+               "exception_executions" => []}
     invalid.each do |field, value|
       assert_raises(Queues::InvalidDelivery, field) { decode(field => value) }
     end
     [nil, -1, "1"].each do |count|
       assert_raises(Queues::InvalidDelivery) { decode({}, "worker_retries" => count) }
     end
+  end
+
+  it "rejects valid JSON beyond the parser's 100-level limit instead of skipping it" do
+    nested = ("[" * 101) + "0" + ("]" * 101)
+    error = assert_raises(Queues::InvalidDelivery) { Queues::Message.decode(nested) }
+    assert_includes error.message, "nesting limit"
   end
 
   it "does not expose an invalid scheduled_at value" do

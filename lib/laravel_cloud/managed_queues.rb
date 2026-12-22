@@ -31,9 +31,6 @@ module LaravelCloud
 
       def log_warning(message)
         ActiveJob::Base.logger&.warn("[Managed Queues] #{message}")
-      rescue StandardError
-        # An application logger can fail even while reporting another error.
-        nil
       end
     end
   end

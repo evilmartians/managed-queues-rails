@@ -37,10 +37,11 @@ class RailsCLITest < Minitest::Test
     assert_equal %w[success discard fail], File.readlines("#{@root}/runs", chomp: true)
     assert_equal ["ArgumentError handled=false"], File.readlines("#{@root}/errors", chomp: true)
     assert_equal %w[GET POST GET POST GET POST], @agent.requests.map(&:first)
-    sends = File.readlines("#{@root}/sends").map { |line| JSON.parse(line) }
+    sends = File.readlines("#{@root}/sends")
     assert_equal 4, sends.size
-    assert_equal 7, sends.last.fetch("delay_seconds")
-    assert_equal ["fail"], JSON.parse(sends.last.fetch("message_body")).dig("data", "arguments")
+    retry_request = JSON.parse(sends.last)
+    assert_equal 7, retry_request.fetch("delay_seconds")
+    assert_equal ["fail"], JSON.parse(retry_request.fetch("message_body")).dig("data", "arguments")
   end
 
   def test_checks_the_reloaded_adapter_before_acknowledging

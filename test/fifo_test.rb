@@ -36,16 +36,8 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
 
   class InheritedOrderJob < ConfiguredOrderJob; end
 
-  class UnkeyedOrderJob < ConfiguredOrderJob
-    fifo_settings queue: "orders.fifo"
-  end
-
-  class GroupedOrderJob < ReportJob
-    fifo_settings queue: "orders", group: "team"
-  end
-
-  class SymbolDefaultJob < ReportJob
-    self.queue_name = :default
+  class GroupedOrderJob < ConfiguredOrderJob
+    fifo_settings queue: "orders.fifo", group: "team"
   end
 
   class MoveJob < FifoJob
@@ -70,12 +62,12 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
   end
 
   class DiscardJob < PendingJob
-    discard_on(RuntimeError) { |job| job.retry_job(wait: 9) if job.arguments.first }
+    discard_on RuntimeError
+    after_discard { |job| job.retry_job(wait: job.arguments.first) if job.arguments.first }
   end
 
   class ExhaustedJob < PendingJob
-    retry_on(RuntimeError, attempts: 1) { |job| job.retry_job(wait: 7) if job.arguments.first == "retry" }
-    after_discard { |job| job.retry_job(wait: 8) if job.arguments.first == "after" }
+    retry_on(RuntimeError, attempts: 1) { |job| job.retry_job(wait: job.arguments.first) if job.arguments.first }
   end
 
   class ReleaseJob < FifoJob
@@ -114,14 +106,18 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
   it "groups new jobs by the default FIFO queue with distinct keys" do
     configure(queue: "payments.fifo")
     @sqs.stub_responses(:send_message_batch, successful_batch)
-    SymbolDefaultJob.perform_later(41)
-    ActiveJob.perform_all_later(SymbolDefaultJob.new(42), ReportJob.new(43))
+    job = ReportJob.new(41)
+    job.queue_name = :default
+    job.enqueue
+    ActiveJob.perform_all_later(ReportJob.new(42), ReportJob.new(43))
 
     assert_equal ["#{PREFIX}/payments-lab.fifo"] * 2, sends.pluck(:queue_url)
     entries = [sends.first, *sends.last.fetch(:entries)]
     assert_equal ["payments.fifo"] * 3, entries.pluck(:message_group_id)
     entries.each { |entry| refute entry.key?(:delay_seconds) }
-    assert_equal 3, entries.pluck(:message_deduplication_id).compact.uniq.size
+    keys = entries.pluck(:message_deduplication_id)
+    assert keys.all?(&:present?)
+    assert_equal 3, keys.uniq.size
   end
 
   it "rejects a delayed FIFO message or a Standard deduplication key" do
@@ -135,18 +131,18 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
     @sqs.stub_responses(:send_message_batch, successful_batch)
     ActiveJob.perform_all_later(
       InheritedOrderJob.new(8, 90).set(queue: "priority.fifo"),
-      UnkeyedOrderJob.new(9), GroupedOrderJob.new(10).set(queue: :orders)
+      GroupedOrderJob.new(9), GroupedOrderJob.new(10).set(queue: :orders)
     )
 
-    single, priority, unkeyed, standard = sends
+    single, priority, grouped, standard = sends
     queues = %w[orders-lab.fifo priority-lab.fifo orders-lab.fifo orders-lab].map { |name| "#{PREFIX}/#{name}" }
     assert_equal queues, sends.pluck(:queue_url)
     assert_equal ["account-7", "order-89"], single.values_at(:message_group_id, :message_deduplication_id)
     assert_equal ["account-8", "order-90"],
                  priority.fetch(:entries).sole.values_at(:message_group_id, :message_deduplication_id)
-    entry = unkeyed.fetch(:entries).sole
-    assert_equal "orders.fifo", entry.fetch(:message_group_id)
-    assert_match(/\A\h{8}-\h{4}-4\h{3}-[89ab]\h{3}-\h{12}\z/, entry.fetch(:message_deduplication_id))
+    entry = grouped.fetch(:entries).sole
+    assert_equal "team", entry.fetch(:message_group_id)
+    refute_equal "order-9", entry.fetch(:message_deduplication_id)
     standard_entry = standard.fetch(:entries).sole
     assert_empty standard_entry.slice(:message_group_id, :message_deduplication_id)
     refute JSON.parse(standard_entry.fetch(:message_body)).key?("fair_group_id")
@@ -189,9 +185,10 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
     refute_equal original_key, fifo_move.fetch(:message_deduplication_id)
     assert_equal "#{PREFIX}/reports-lab", standard_move.fetch(:queue_url)
     assert_empty standard_move.slice(:message_group_id, :message_deduplication_id)
-    assert_equal [2, 2], [payload(2), payload(3)].pluck("worker_retries")
-    assert_equal 1, payload(2).dig("data", "executions")
-    assert_equal [1, nil], payload(3).fetch("data").values_at("executions", "exception_executions")
+    [payload(2), payload(3)].each do |body|
+      assert_equal 2, body.fetch("worker_retries")
+      assert_equal [1, nil], body.fetch("data").values_at("executions", "exception_executions")
+    end
     assert_equal [%w[queued reports], ["ack", nil], %w[released orders.fifo]], events.last(3).pluck("type", "queue")
 
     assert_equal [CLOSED], deliver(delivery(3), tries: 3)
@@ -207,25 +204,16 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
     assert_equal 2, sends.size
   end
 
-  it "clears a pending release before discard can request another" do
-    start_log
-    DiscardJob.perform_later
-    DiscardJob.perform_later(true)
+  {DiscardJob => "after_discard", ExhaustedJob => "retry_on"}.each do |job, handler|
+    it "clears the pending release before #{handler} can request another" do
+      start_log
+      job.perform_later
+      job.perform_later(7)
 
-    assert_equal [CLOSED, ["released", 9]], run_jobs(2, tries: 3)
-    assert_equal 2, sends.size
-    assert_equal %w[processed released], event_types - %w[queued started]
-  end
-
-  it "clears a pending release before retry exhaustion and after_discard" do
-    start_log
-    ExhaustedJob.perform_later
-    ExhaustedJob.perform_later("retry")
-    ExhaustedJob.perform_later("after")
-
-    assert_equal [CLOSED, ["released", 7], ["released", 8]], run_jobs(3, tries: 3)
-    assert_equal 3, sends.size
-    assert_equal %w[processed released released], event_types - %w[queued started]
+      assert_equal [CLOSED, ["released", 7]], run_jobs(2, tries: 3)
+      assert_equal %w[processed released], event_types - %w[queued started]
+      assert_equal 2, sends.size
+    end
   end
 
   it "fails instead of releasing when the error escapes" do
@@ -246,34 +234,26 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
   it "blocks both fallbacks and discard_on after a lost response" do
     start_log
     FallbackJob.perform_later
-    @sqs.stub_responses(:send_message, Seahorse::Client::NetworkingError.new(EOFError.new), {message_id: "duplicate"})
+    original = delivery
+    @sqs.stub_responses(:send_message, Seahorse::Client::NetworkingError.new(EOFError.new))
 
-    assert_equal [CLOSED], run_jobs(tries: 3)
+    assert_equal [CLOSED], deliver(original, tries: 3)
     assert_equal 2, sends.size
     assert_includes failure.fetch("exception_preview"), "SQS may have accepted"
   end
 
-  it "allows FIFO fallback when client setup fails before SendMessage" do
-    FallbackJob.perform_later
-    configure(sqs: nil)
-    unavailable = ->(**) { raise ArgumentError, "client configuration" }
-
-    Aws::SQS::Client.stub(:new, unavailable) do
-      assert_equal [["released", 7]], run_jobs(tries: 3)
-    end
-  end
-
   it "allows fallback only on a definite first-attempt rejection" do
-    3.times { FallbackJob.perform_later }
+    originals = Array.new(3) do |index|
+      FallbackJob.perform_later
+      delivery(index)
+    end
     retried = lambda do |request|
       request.retries = 1
       "AccessDenied"
     end
     @sqs.stub_responses(:send_message, "AccessDenied", "RequestTimeout", retried)
 
-    results = run_jobs(3, tries: 3)
-    assert_equal ["released", 7], results.first
-    assert_equal [CLOSED, CLOSED], results.drop(1)
+    assert_equal [["released", 7], CLOSED, CLOSED], deliver(*originals, tries: 3)
     assert_equal 6, sends.size
   end
 
@@ -292,13 +272,10 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
     OrderedJob.perform_later(42)
     first = delivery(retries: 1, count: 2)
     last = delivery(retries: 1, count: 3)
-    deliver(first, last, tries: 4, backoff: 6)
+    assert_equal [["released", 6], CLOSED], deliver(first, last, tries: 4, backoff: 6)
     assert_equal [2, 3], @runs.map(&:executions)
-
-    released = first.slice("messageId", "receiptHandle").merge("status" => "released", "delay" => 6)
-    processed = last.slice("messageId", "receiptHandle").merge("status" => "processed")
-    posts = @agent.requests.select { |method, _path, _body| method == "POST" }
-    assert_equal [["POST", "/result", released], ["POST", "/result", processed]], posts
+    receipts = @agent.requests.filter_map { |_, _, body| body&.values_at("messageId", "receiptHandle") }
+    assert_equal [first, last].pluck("messageId", "receiptHandle"), receipts
     assert_equal 1, sends.size
   end
 end

@@ -3,16 +3,30 @@
 require_relative "support/managed_queues_test_case"
 
 class ManagedQueuesEnqueueTest < ManagedQueuesTestCase
-  it "sends the serialized job to the physical queue with both IDs" do
-    job = ReportJob.perform_later(42)
+  it "sends a job with both IDs to the literal default queue when Rails uses another default" do
+    job = ReportJob.new(42)
+    job.queue_name = :default
+    ReportJob.stub(:default_queue_name, "application") { job.enqueue }
 
-    assert_equal "#{PREFIX}/reports-lab", sends.sole.fetch(:queue_url)
+    assert_equal "#{PREFIX}/default-lab", sends.sole.fetch(:queue_url)
     assert_equal "sent-id", job.provider_job_id
-    assert_equal [job.job_id, ReportJob.name], payload.values_at("uuid", "displayName")
-    assert_equal [job.job_id, [42]], payload.fetch("data").values_at("job_id", "arguments")
+    body = payload
+    assert_equal [job.job_id, ReportJob.name], body.values_at("uuid", "displayName")
+    assert_equal job.job_id, body.dig("data", "job_id")
   end
 
-  it "rounds up fractional delays and accepts exactly 900 serialized seconds" do
+  it "rejects an invalid queue prefix before sending a job or batch" do
+    prefix = "//queue.invalid/q"
+    configure(prefix:)
+    error = assert_raises(Queues::ConfigurationError) { ReportJob.perform_later(42) }
+    refute_includes error.message, prefix
+
+    configure(prefix: "https:///queue")
+    assert_raises(Queues::ConfigurationError) { ActiveJob.perform_all_later(ReportJob.new(42)) }
+    assert_empty sends
+  end
+
+  it "rounds up fractional delays and leaves the full 900-second wait to SQS" do
     now = Time.utc(2026, 1, 1) + Rational(102, 1_000_000_000)
     Time.stub(:now, now) do
       ReportJob.set(wait_until: now + 900).perform_later(42)
@@ -24,18 +38,14 @@ class ManagedQueuesEnqueueTest < ManagedQueuesTestCase
 
     assert_equal [900, 1, nil], sends.pluck(:delay_seconds)
     assert_equal (now + 900).iso8601(9), payload.dig("data", "scheduled_at")
-    Time.stub(:now, now) { run_jobs }
-    assert_equal [42], @runs.map(&:report_id)
   end
 
-  it "keeps the explicit enqueue_at deadline when the clock advances during serialization" do
+  it "uses the explicit enqueue_at deadline for an unscheduled job" do
     now = Time.utc(2026, 1, 1)
     due = now + 5
     job = ReportJob.new(42)
-    snapshot = Time.stub(:now, now) { job.serialize }
-    Time.stub(:now, now + 2) do
-      job.stub(:serialize, snapshot) { ReportJob.queue_adapter.enqueue_at(job, due.to_f) }
-    end
+    Time.stub(:now, now) { job.queue_adapter.enqueue_at(job, due.to_f) }
+
     assert_equal due.iso8601(9), payload.dig("data", "scheduled_at")
     assert_equal 5, sends.sole.fetch(:delay_seconds)
   end

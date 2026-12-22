@@ -23,9 +23,10 @@ class ManagedQueuesWorkerStoppingTest < ManagedQueuesTestCase
     worker.run(max_jobs: 2)
     assert_equal [["GET", "/next", nil]], agent.requests
 
-    start_agent(next_status: 503)
-    assert_raises(Queues::AgentError) { worker.run }
-    assert_empty sends
+    agent = start_agent(next_status: 503)
+    error = assert_raises(Queues::AgentError) { worker.run }
+    assert_includes error.message, "HTTP 503"
+    assert_equal [["GET", "/next", nil]], agent.requests
   end
 
   it "returns a delivery received during shutdown without running it" do
