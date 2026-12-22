@@ -50,6 +50,15 @@ loader.setup
 
 ActiveSupport.on_load(:active_job) do
   singleton_class.prepend(LaravelCloud::ManagedQueues::RetryAttempts)
+
+  def self.fifo_settings(queue:, group: nil, dedup_by: nil)
+    include LaravelCloud::ManagedQueues::MessageAttributes
+
+    queue_as "#{queue.to_s.delete_suffix(".fifo")}.fifo"
+    message_group_id(group)
+    self.managed_queues_fifo_group = true
+    message_deduplication_id(dedup_by)
+  end
 end
 
 if defined?(Rails::Railtie)

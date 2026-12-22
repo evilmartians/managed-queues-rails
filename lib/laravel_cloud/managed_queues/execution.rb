@@ -8,7 +8,7 @@ module LaravelCloud
       KEY = :activejob_laravel_cloud_execution
       TERMINAL_EVENTS = /\A(?:retry_stopped|discard)\.active_job\z/
 
-      attr_reader :job_id, :job_class_name, :worker, :worker_retries, :fifo_queue_url, :receive_count
+      attr_reader :job_id, :job_class_name, :worker, :worker_retries, :fifo_queue_url, :receive_count, :fair_group_id
       attr_reader :attempts, :started_at, :duration_ms, :error, :worker_retry_error
 
       def self.track_terminal_events(worker, &block)
@@ -44,6 +44,7 @@ module LaravelCloud
         @job_class = job_class
         @worker = worker
         @worker_retries = message.worker_retries
+        @fair_group_id = message.fair_group_id unless fifo_queue_url
         @error = rejection
         @started_at = Time.now.utc
         @attempts = message.executions

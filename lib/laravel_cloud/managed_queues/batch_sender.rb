@@ -15,11 +15,30 @@ module LaravelCloud
 
       def send_all(messages)
         messages.group_by(&:queue_url).sum do |queue_url, queue_messages|
-          batches(queue_messages).sum { |batch| send_batch(queue_url, batch) }
+          send_batches(queue_url, queue_messages)
         end
       end
 
       private
+
+      def send_batches(queue_url, messages)
+        fifo = Configuration.fifo?(queue_url)
+        skip_error = nil
+        batches(messages).sum do |batch|
+          if skip_error
+            batch.each { |message| reject_job(message.job, skip_error) }
+            next 0
+          end
+
+          confirmed = send_batch(queue_url, batch)
+          if fifo && confirmed < batch.size
+            skip_error = ActiveJob::EnqueueError.new(
+              "Managed Queues skipped the FIFO batch because an earlier batch for this queue was not fully confirmed"
+            )
+          end
+          confirmed
+        end
+      end
 
       def batches(messages)
         batches = [[]]

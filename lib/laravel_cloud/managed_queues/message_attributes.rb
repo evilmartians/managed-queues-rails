@@ -9,10 +9,14 @@ module LaravelCloud
 
       included do
         class_attribute :managed_queues_group_resolver, :managed_queues_deduplication_resolver, instance_writer: false
+
+        # Keep FIFO ordering keys out of fair queues when set(queue: ...) switches a job to Standard.
+        class_attribute :managed_queues_fifo_group, instance_writer: false, default: false
       end
 
       class_methods do
         def message_group_id(value = nil, &block)
+          self.managed_queues_fifo_group = false
           self.managed_queues_group_resolver = block || value
         end
 

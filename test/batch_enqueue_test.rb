@@ -9,16 +9,24 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     end
   end
 
+  class GroupedReportJob < ReportJob
+    include LaravelCloud::ManagedQueues::MessageAttributes
+
+    message_group_id { "tenant-#{arguments.first}" }
+  end
+
   it "batches by physical queue, keeping each queue's order" do
     @sqs.stub_responses(:send_message_batch, successful_batch)
-    jobs = Array.new(12) { |index| ReportJob.new(index) }
+    jobs = [GroupedReportJob.new(0), GroupedReportJob.new(1)] + (2...12).map { |id| ReportJob.new(id) }
     other = ReportJob.new(42).set(queue: "other")
 
     Time.stub(:now, Time.utc(2026, 1, 1)) do
       jobs.first.set(wait: 60)
       ActiveJob.perform_all_later(*jobs.first(2), other, *jobs.drop(2))
     end
-    assert_equal [60, nil], sends.first.fetch(:entries).first(2).pluck(:delay_seconds)
+    first_two = sends.first.fetch(:entries).first(2)
+    assert_equal [60, nil], first_two.pluck(:delay_seconds)
+    assert_equal %w[tenant-0 tenant-1], first_two.pluck(:message_group_id)
     assert_equal ["#{PREFIX}/reports-lab", "#{PREFIX}/reports-lab", "#{PREFIX}/other-lab"], sends.pluck(:queue_url)
     assert_equal [10, 2, 1], sends.pluck(:entries).map(&:size)
     assert (jobs + [other]).all?(&:successfully_enqueued?)
@@ -64,6 +72,31 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     assert_equal [10, 10, 1], sends.pluck(:entries).map(&:size)
     assert_equal jobs.first(10) + jobs.last(1), jobs.select(&:successfully_enqueued?)
     assert_equal [ActiveJob::EnqueueError], jobs[10...20].map { |job| job.enqueue_error.class }.uniq
+  end
+
+  it "skips the rest of a FIFO queue after a partial rejection" do
+    fifo = Array.new(12) { |index| ReportJob.new(index).set(queue: "orders.fifo") }
+    other = ReportJob.new(42).set(queue: "other.fifo")
+    fifo.last.provider_job_id = "previous"
+    partial = lambda do |context|
+      first, *rest = context.params.fetch(:entries)
+      {
+        failed: [{id: first.fetch(:id), code: "InvalidMessageContents", sender_fault: true}],
+        successful: rest.map { |entry| batch_success(entry, "accepted") }
+      }
+    end
+    @sqs.stub_responses(:send_message_batch, partial, successful_batch)
+
+    ActiveJob.perform_all_later(fifo + [other])
+
+    assert_equal ["#{PREFIX}/orders-lab.fifo", "#{PREFIX}/other-lab.fifo"], sends.pluck(:queue_url)
+    assert_equal fifo[1, 9], fifo.select(&:successfully_enqueued?)
+    assert_predicate other, :successfully_enqueued?
+    fifo.last(2).each do |job|
+      assert_nil job.provider_job_id
+      assert_instance_of ActiveJob::EnqueueError, job.enqueue_error
+      assert_includes job.enqueue_error.message, "skipped"
+    end
   end
 
   it "reports mixed outcomes by entry ID and counts only confirmed jobs" do

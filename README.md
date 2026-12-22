@@ -42,69 +42,91 @@ bundle exec activejob-laravel-cloud work
 For local Rails jobs, use `:async` in development or `:test` in tests.
 To exercise this worker, use a Cloud Agent socket or local Agent and SDK stubs.
 
-## Dispatching jobs
+## Queues and batch jobs
 
-Active Job's default queue maps to the environment's default managed queue.
-Set `queue_as` on a class or `set(queue: ...)` at the call site to choose a
-named queue. New Standard jobs support delays up to 15 minutes.
+Active Job's default queue maps to your Cloud default. Use `queue_as`
+or `set(queue: ...)` for a named queue. New Standard jobs can wait up to
+15 minutes. New FIFO enqueues reject a positive delay.
 
 ```ruby
-ReportJob.perform_later(43)
-ReportJob.set(wait: 5.minutes).perform_later(44)
-
-jobs = [45, 46, 47].map { |id| ReportJob.new(id) }
+jobs = [ReportJob.new(43), ReportJob.new(44).set(wait: 5.minutes)]
 ActiveJob.perform_all_later(jobs)
 ```
 
-The adapter validates its entire group before sending. SQS can accept only
-some entries. Check each job's `successfully_enqueued?` and `enqueue_error`.
-If a response goes missing, check for existing copies before resubmitting.
+The adapter validates the group before sending. A batch can succeed in part.
+Check each job's `successfully_enqueued?` and `enqueue_error`. A rejected
+or unconfirmed FIFO entry stops later batches for that queue. The adapter
+continues with other queues. Each batch request gets one attempt. Check
+for existing copies after a lost response before resubmitting. Individual
+sends follow the AWS SDK retry settings.
 
-You can batch new jobs from `perform`. Including the running job raises
-`LaravelCloud::ManagedQueues::InvalidDispatch` before the adapter sends the
-group. Use `retry_job` to retry that job. A Rails handler such as
-`retry_on StandardError` can catch the exception and schedule a retry.
+Batch new jobs from `perform`. Use `retry_job` for the running job itself.
+Including it in a batch raises `LaravelCloud::ManagedQueues::InvalidDispatch`.
 
-## Standard or FIFO?
+### FIFO
 
-Choose Standard for independent jobs and use idempotent operations in case
-of redelivery. Choose a queue ending in `.fifo` when jobs for the same
-account must keep their order. FIFO orders messages within each group and
-deduplicates sends with the same deduplication ID. New FIFO messages cannot
-be delayed.
+Use a queue ending in `.fifo` to order jobs within a group and deduplicate
+messages with the same key.
 
 ```ruby
-# app/jobs/process_order_job.rb
 class ProcessOrderJob < ApplicationJob
-  include LaravelCloud::ManagedQueues::MessageAttributes
-
-  queue_as "orders.fifo"
-  message_group_id { "account-#{arguments.first}" }
-  message_deduplication_id { "order-#{arguments.last}" }
+  fifo_settings queue: "orders",
+                group: -> { "account-#{arguments.first}" },
+                dedup_by: -> { "account-#{arguments.first}-order-#{arguments.last}" }
 
   def perform(account_id, order_id)
     Rails.logger.info("Processing order #{order_id} for account #{account_id}")
   end
 end
+
+ProcessOrderJob.perform_later(7, 89)
 ```
 
-`ProcessOrderJob.perform_later(7, 89)` uses group `account-7`. The queue
-name is the default group. Moving a job to another queue breaks its original
-ordering.
+Without custom keys, the queue name serves as the group and each send gets
+a new deduplication ID. Group IDs on both queue types allow up to 128 ASCII
+letters, digits, and supported punctuation. [SQS SendMessage](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html#API_SendMessage_RequestParameters)
 
-### Resume a Standard job
+Moving to another queue breaks the original ordering. `set(queue: :orders)`
+selects Standard and raises `InvalidDispatch` for the example above because
+it supplies a deduplication key.
 
-[Active Job Continuations](https://api.rubyonrails.org/classes/ActiveJob/Continuable.html)
-require Active Job 8.1 or later. Use a cursor for the next unit of work.
+### Fair queues
+
+Set a Standard group per customer to keep a busy customer's queue traffic
+from delaying other customers. Jobs in a group can run in parallel.
+[Amazon SQS fair queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-fair-queues.html)
 
 ```ruby
-# app/jobs/export_report_job.rb
+class CustomerReportJob < ApplicationJob
+  include LaravelCloud::ManagedQueues::MessageAttributes
+
+  queue_as :reports
+  message_group_id { "customer-#{arguments.first}" }
+
+  def perform(customer_id, report_id)
+    Rails.logger.info("Generating report #{report_id} for customer #{customer_id}")
+  end
+end
+
+CustomerReportJob.perform_later(7, 41)
+CustomerReportJob.perform_later(8, 42)
+```
+
+Standard retries and resumed Continuations reuse the saved group.
+A retry that moves from FIFO to Standard drops the FIFO keys.
+
+### Continuations
+
+Use Active Job 8.1+ and a Standard queue. Advance the cursor after each
+unit so a new worker resumes from the last saved position. An abrupt stop
+can lose unsaved progress. [Active Job Continuations](https://api.rubyonrails.org/classes/ActiveJob/Continuable.html)
+
+```ruby
 class ExportReportJob < ApplicationJob
   include ActiveJob::Continuable
 
   def perform(report_id, page_count)
     step(:prepare) { Rails.logger.info("Preparing export #{report_id}") }
-
     step(:publish, start: 1) do |page|
       while page.cursor <= page_count
         Rails.logger.info("Publishing page #{page.cursor} of report #{report_id}")
@@ -113,41 +135,46 @@ class ExportReportJob < ApplicationJob
     end
   end
 end
-```
 
-Enqueue `ExportReportJob.perform_later(42, 10)` on Standard. When a graceful
-stop saves the cursor after page 6, the next worker skips preparation and
-starts at page 7. An abrupt stop can lose unsaved progress. FIFO queues
-reject Continuations.
+ExportReportJob.perform_later(42, 10)
+```
 
 ## Retries and recovery
 
-Use Rails `retry_on` and `discard_on` for job-specific policies. Rails retry
-delays can reach 12 hours on both queue types.
+Use Rails `retry_on`, `discard_on` or `retry_job`. A Standard Rails retry
+sends updated job state with a delay up to 12 hours. Once SQS accepts the
+replacement, later errors cannot cancel it and the adapter rejects further
+`retry_job` calls in that execution. A stop between the send and the
+original ACK can leave both messages runnable, so make jobs idempotent.
 
-On Standard, a retry sends a new message with the updated job data. If the
-worker stops after sending it but before acknowledging the original, the
-job can run twice. Once SQS accepts a replacement, later errors cannot
-cancel it. The adapter rejects further retries during the same execution.
+A FIFO retry on the same queue defers release until the job finishes.
+A later handler can change the delay or move queues. Discard, exhaustion,
+or an unhandled error cancels a pending release. The available delay comes
+from the 12-hour SQS visibility window starting at `ReceiveMessage`,
+including time spent waiting and running.
 
-On the same FIFO queue, a retry keeps the original message and its position.
-The retry stays pending until the job finishes. A later `retry_job` can
-change the delay or move the job to another queue. The adapter cancels the
-pending retry if Rails discards the job, retries run out, or an error goes
-unhandled. A handler can still request a new retry.
+On FIFO, all `retry_on` handlers share one attempt count, even if the job
+later moves to a Standard queue.
 
-For unhandled errors, `--tries` sets the worker's attempt budget including
-the first run and defaults to 1. `--backoff` adds 0–900 seconds before a
-worker retry, which uses the incoming payload. Rails discard or exhaustion
-ends worker retries. The worker closes Standard messages above a receive
-count of 2, or 3 for long retries. FIFO shares the delivery count across
-Rails handlers and uses the highest of 2, `--tries` and the declared Rails
-retry limits. With `:unlimited`, FIFO has no cap. FIFO receive counts can
-reset, so the configured limit is not a strict execution cap.
+For unhandled errors, `--tries` counts attempts including the first run
+(default 1). The worker retries the original input after `--backoff`
+seconds (0–900). `InvalidDispatch`, Rails discard and retry exhaustion
+skip worker retries.
 
-Before retrying from Failed Jobs, check for side effects and other copies.
-The saved body clears the schedule and retry counters while keeping the
-incoming continuation cursor. A manual FIFO replay gets a new position.
+The Agent's receive count can increase before a job runs. It can also reset.
+If the count exceeds the delivery limit, the worker fails the decoded job
+before `perform`.
+Standard allows two deliveries, or three for retries delayed more than
+15 minutes. FIFO uses the highest of two, `--tries` and the job's `retry_on`
+limits. `attempts: :unlimited` removes the FIFO limit.
+
+### Failed Jobs
+
+Before retrying in the Dashboard, check for side effects and duplicate
+messages. Manual retry clears the schedule and retry counters, keeps the
+saved continuation cursor and gives FIFO jobs a new position. The saved
+body keeps `fair_group_id`. Cloud makes the send, so a Dashboard retry
+may lose the SQS group.
 
 ## Worker options and diagnosis
 
@@ -172,13 +199,18 @@ Set `config.managed_queues.allowed_job_classes` to exact class names.
 `nil` permits any Active Job class and `[]` denies all. Outside Rails,
 set the list with `LaravelCloud::ManagedQueues.configure`.
 
-## Migrating from laravel-cloud-rails
+## Migrate from laravel-cloud-rails
 
-Switch producers to `:laravel_cloud` and workers to the command in
-[Quick start](#quick-start). Keep legacy workers and Failed Jobs isolated. Start with
-empty queues for the new release or pause producers and drain the old
-queues before switching. To roll back, pause submissions, drain new
-deliveries with the new workers, then restore the old producer and worker.
+Start with empty queues or pause producers and drain with the old
+workers. Keep old Failed Jobs separate. Replace
+`include LaravelCloud::Queue::MessageAttributes` with
+`include LaravelCloud::ManagedQueues::MessageAttributes`. Keep your
+Standard `message_group_id` settings. Older messages without a saved group
+retry without a tenant key. Confirm the new worker command and Agent
+access before switching producers to `:laravel_cloud`.
+
+To roll back, pause producers, drain with the new workers, then restore
+the old adapter and worker.
 
 ## Development
 

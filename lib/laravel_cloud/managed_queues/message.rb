@@ -12,7 +12,7 @@ module LaravelCloud
 
       JOB_CLASS_NAME = /\A[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\z/
 
-      attr_reader :job_name, :job_class_name, :worker_retries
+      attr_reader :job_name, :job_class_name, :worker_retries, :fair_group_id
 
       def self.seconds_until(time, from:)
         (time.to_r - from.to_r).ceil
@@ -51,6 +51,8 @@ module LaravelCloud
         end
 
         @job_name = payload["displayName"].to_s
+        group = payload["fair_group_id"]
+        @fair_group_id = group if nonempty_string?(group)
       end
       private_class_method :new
 

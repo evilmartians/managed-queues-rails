@@ -48,9 +48,9 @@ module LaravelCloud
       def retry_delivery(message, delivery:, backoff:, execution:)
         body = message.worker_retry_body(at: Time.now.utc, backoff: backoff, attempts: execution.attempts)
         # An explicit zero overrides the queue's default delay.
-        send_message(
-          execution, queue: delivery.queue, queue_url: delivery.queue_url, message_body: body, delay_seconds: backoff
-        )
+        params = {queue_url: delivery.queue_url, message_body: body, delay_seconds: backoff}
+        params[:message_group_id] = message.fair_group_id if message.fair_group_id
+        send_message(execution, queue: delivery.queue, **params)
       rescue ActiveJob::EnqueueError => error
         ManagedQueues.log_warning(
           "worker retry failed job_error=#{execution.error.class} send_error=#{error.cause.class} " \
@@ -82,9 +82,10 @@ module LaravelCloud
         if fifo && ManagedQueues.continuable?(job.class)
           raise InvalidDispatch, "Active Job Continuations are unsupported on FIFO queues"
         end
+
         if fifo && execution&.fifo_queue_url == queue_url
-          return PreparedDispatch.new(job:, queue:, queue_url:, params: nil,
-                                      release_delay: fifo_release_delay(execution, seconds))
+          release_delay = fifo_release_delay(execution, seconds)
+          return PreparedDispatch.new(job:, queue:, queue_url:, params: nil, release_delay:)
         end
 
         attributes =
@@ -93,8 +94,7 @@ module LaravelCloud
           else
             standard_attributes(job, execution, seconds)
           end
-
-        body = job_body(job, data, execution)
+        body = job_body(job, data, execution, fair_group_id: fifo ? nil : attributes[:message_group_id])
         PreparedDispatch.new(job:, queue:, queue_url:, params: {message_body: body, **attributes}, release_delay: nil)
       end
 
@@ -130,7 +130,7 @@ module LaravelCloud
       end
 
       def queue_for(job, data)
-        queue = data.fetch("queue_name")
+        queue = data.fetch("queue_name").to_s
         default_queue = job.class.queue_name_from_part(job.class.default_queue_name)
         (queue == default_queue) ? @config.default_queue : queue
       end
@@ -147,11 +147,24 @@ module LaravelCloud
             "requested #{seconds} seconds"
         end
 
-        seconds.positive? ? {delay_seconds: [seconds, MAX_DELAY_SECONDS].min} : {}
+        attributes = {}
+        group = standard_group(job, execution)
+        attributes[:message_group_id] = group if group
+        attributes[:delay_seconds] = [seconds, MAX_DELAY_SECONDS].min if seconds.positive?
+        attributes
       end
 
-      def job_body(job, data, execution)
+      def standard_group(job, execution)
+        # A retry keeps the original tenant even if the job changed its arguments.
+        return execution.fair_group_id if execution
+        return if job.respond_to?(:managed_queues_fifo_group?) && job.managed_queues_fifo_group?
+
+        message_attribute(job, :cloud_message_group_id)
+      end
+
+      def job_body(job, data, execution, fair_group_id:)
         payload = {"uuid" => job.job_id, "displayName" => job.class.name, "data" => data}
+        payload["fair_group_id"] = fair_group_id if fair_group_id
         payload["worker_retries"] = execution.worker_retries if execution&.worker_retries
 
         JSON.generate(payload)

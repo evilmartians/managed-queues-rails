@@ -4,6 +4,9 @@ require_relative "support/managed_queues_test_case"
 
 class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
   class MixedJob < ReportJob
+    include LaravelCloud::ManagedQueues::MessageAttributes
+
+    message_group_id { arguments.first.fetch("tags").first }
     retry_on ArgumentError, wait: 11, jitter: 0, attempts: 2, queue: "slow"
 
     def perform(report)
@@ -84,26 +87,37 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
     end
   end
 
-  it "keeps Rails changes across a move but restores worker inputs until exhaustion" do
+  it "keeps Rails changes across a move and restores worker inputs until Rails retries are exhausted" do
     start_log
-    job = MixedJob.perform_later("tags" => ["original"])
-    assert_equal [CLOSED] * 4, run_jobs(5, tries: 4, backoff: 7)
+    enqueued_at = Time.utc(2026, 1, 1)
+    retry_at = enqueued_at + 30
+    job = Time.stub(:now, enqueued_at) { MixedJob.perform_later("tags" => ["original"]) }
+    Time.stub(:now, retry_at) do
+      assert_equal [CLOSED] * 4, run_jobs(4, tries: 4, backoff: 7)
+    end
 
     assert_equal [1, 2, 3, 4], @runs.map(&:executions)
     assert_equal [job.job_id], @runs.map(&:job_id).uniq
     assert_equal %w[m0 m1 m2 m3], @runs.map(&:provider_job_id)
-    retries = sends.drop(1)
-    assert_equal [7, 11, 7], retries.pluck(:delay_seconds)
-    assert_equal(%w[reports-lab slow-lab slow-lab], retries.map { |send| File.basename(send.fetch(:queue_url)) })
+    assert_equal [["#{PREFIX}/reports-lab", 7], ["#{PREFIX}/slow-lab", 11], ["#{PREFIX}/slow-lab", 7]],
+                 sends.drop(1).pluck(:queue_url, :delay_seconds)
+    assert_equal ["original"] * 4, sends.pluck(:message_group_id)
 
-    worker_retry, rails_move, last_retry = (1..3).map { |index| payload(index) }
-    assert_equal [1, 1, 2], [worker_retry, rails_move, last_retry].pluck("worker_retries")
-    assert_equal ["original"], worker_retry.dig("data", "arguments", 0, "tags")
+    first_worker_retry, rails_move, last_worker_retry = (1..3).map { |index| payload(index) }
+    assert_equal [1, 1, 2], [first_worker_retry, rails_move, last_worker_retry].pluck("worker_retries")
+    assert_equal ["original"], first_worker_retry.dig("data", "arguments", 0, "tags")
     assert_equal ["original-2"], rails_move.dig("data", "arguments", 0, "tags")
-    assert_equal ["original-2"], last_retry.dig("data", "arguments", 0, "tags")
-    assert_equal [1], last_retry.dig("data", "exception_executions").values
+    assert_equal ["original-2"], last_worker_retry.dig("data", "arguments", 0, "tags")
+    assert_equal [1], last_worker_retry.dig("data", "exception_executions").values
+    [first_worker_retry, last_worker_retry].each do |retry_body|
+      assert_equal [retry_at.iso8601(9), (retry_at + 7).iso8601(9)],
+                   retry_body.fetch("data").values_at("enqueued_at", "scheduled_at")
+    end
+    assert_equal (retry_at + 11).iso8601(9), rails_move.dig("data", "scheduled_at")
 
-    failed_data = JSON.parse(failure.fetch("payload")).fetch("data")
+    failed = failure
+    assert_includes failed.fetch("exception_preview"), "ArgumentError"
+    failed_data = JSON.parse(failed.fetch("payload")).fetch("data")
     assert_equal ["original-2"], failed_data.dig("arguments", 0, "tags")
     assert_equal 2, failed_data.fetch("app_attempt")
   end
