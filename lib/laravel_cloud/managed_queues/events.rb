@@ -16,7 +16,7 @@ module LaravelCloud
 
       def emit(type, queue, at: Time.now.utc, duration_ms: nil)
         publish("queue") do
-          event = { "_cloud_event" => "queue", "type" => type, "queue" => queue, "timestamp" => format_time(at) }
+          event = {"_cloud_event" => "queue", "type" => type, "queue" => queue, "timestamp" => format_time(at)}
           event["duration_ms"] = duration_ms unless duration_ms.nil?
           event
         end
@@ -47,7 +47,7 @@ module LaravelCloud
             "attempts" => execution.attempts, "payload" => message.failure_body,
             "exception_preview" => preview[0, PREVIEW_LENGTH],
             "job_name" => message.job_name,
-            "exception" => ([headline] + Array(error.backtrace).map { |line| utf8(line) }).join("\n"),
+            "exception" => ([headline] + Array(error.backtrace).map { |line| utf8(line) }).join("\n")
           }
         end
       end

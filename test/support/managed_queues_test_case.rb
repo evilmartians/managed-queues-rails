@@ -28,7 +28,7 @@ class ManagedQueuesTestCase < Minitest::Spec
     ActiveJob::Base.logger = Logger.new(@diagnostics)
     @runs = ReportJob::PERFORMED.clear
     @env = {}
-    @sqs = Aws::SQS::Client.new(region: "us-east-2", stub_responses: { send_message: { message_id: "sent-id" } })
+    @sqs = Aws::SQS::Client.new(region: "us-east-2", stub_responses: {send_message: {message_id: "sent-id"}})
     configure
   end
 
@@ -46,7 +46,7 @@ class ManagedQueuesTestCase < Minitest::Spec
 
   def configure(queue: "reports", enabled: true, prefix: "#{PREFIX}/", sqs: @sqs)
     @env[Queues::Configuration::ENV_KEY] = JSON.generate(
-      connection: { prefix: prefix, suffix: "-lab", queue: queue }, agent: { enabled: enabled }
+      connection: {prefix: prefix, suffix: "-lab", queue: queue}, agent: {enabled: enabled}
     )
     @dispatcher = Queues::Dispatcher.new(Queues::Configuration.new(@env), sqs:)
     ActiveJob::Base.queue_adapter = ActiveJob::QueueAdapters::LaravelCloudAdapter.new(dispatcher: @dispatcher)
@@ -57,12 +57,12 @@ class ManagedQueuesTestCase < Minitest::Spec
   end
 
   def batch_success(entry, message_id)
-    { id: entry.fetch(:id), message_id: message_id, md5_of_message_body: "stub" }
+    {id: entry.fetch(:id), message_id: message_id, md5_of_message_body: "stub"}
   end
 
   def successful_batch
     lambda do |context|
-      { successful: context.params.fetch(:entries).map { |entry| batch_success(entry, "sent") }, failed: [] }
+      {successful: context.params.fetch(:entries).map { |entry| batch_success(entry, "sent") }, failed: []}
     end
   end
 
@@ -74,9 +74,9 @@ class ManagedQueuesTestCase < Minitest::Spec
     body = payload(index)
     body["worker_retries"] = retries if retries
     yield body.fetch("data") if block_given?
-    { "messageId" => "m#{index}", "receiptHandle" => "receipt-#{index}-#{count}",
-      "queueUrl" => sends.fetch(index).fetch(:queue_url), "body" => JSON.generate(body),
-      "attributes" => { "ApproximateReceiveCount" => count.to_s } }
+    {"messageId" => "m#{index}", "receiptHandle" => "receipt-#{index}-#{count}",
+     "queueUrl" => sends.fetch(index).fetch(:queue_url), "body" => JSON.generate(body),
+     "attributes" => {"ApproximateReceiveCount" => count.to_s}}
   end
 
   def start_agent(...)

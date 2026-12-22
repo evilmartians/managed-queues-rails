@@ -11,7 +11,7 @@ class ManagedQueuesCLITest < ManagedQueuesTestCase
     CLI.stub(:work, ->(**args) { options << args }) do
       assert_equal 0, CLI.run(%w[work --queue reports --max-jobs 010 --max-time 08 --tries 010 --backoff 08])
     end
-    assert_equal [{ max_jobs: 10, max_time: 8, tries: 10, backoff: 8 }], options
+    assert_equal [{max_jobs: 10, max_time: 8, tries: 10, backoff: 8}], options
   end
 
   it "names the invalid option before booting Rails" do

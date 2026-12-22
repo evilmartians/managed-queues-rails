@@ -88,11 +88,15 @@ module LaravelCloud
                                       release_delay: fifo_release_delay(execution, seconds))
         end
 
-        attributes = fifo ? fifo_attributes(job, queue, execution, seconds) :
-          standard_attributes(job, execution, seconds)
+        attributes =
+          if fifo
+            fifo_attributes(job, queue, execution, seconds)
+          else
+            standard_attributes(job, execution, seconds)
+          end
 
         body = job_body(job, data, execution)
-        PreparedDispatch.new(job:, queue:, queue_url:, params: { message_body: body, **attributes }, release_delay: nil)
+        PreparedDispatch.new(job:, queue:, queue_url:, params: {message_body: body, **attributes}, release_delay: nil)
       end
 
       def send_message(execution, queue:, job: nil, **params)
@@ -129,7 +133,7 @@ module LaravelCloud
       def queue_for(job, data)
         queue = data.fetch("queue_name")
         default_queue = job.class.queue_name_from_part(job.class.default_queue_name)
-        queue == default_queue ? @config.default_queue : queue
+        (queue == default_queue) ? @config.default_queue : queue
       end
 
       def standard_attributes(job, execution, seconds)
@@ -144,11 +148,11 @@ module LaravelCloud
             "requested #{seconds} seconds"
         end
 
-        seconds.positive? ? { delay_seconds: [seconds, MAX_DELAY_SECONDS].min } : {}
+        seconds.positive? ? {delay_seconds: [seconds, MAX_DELAY_SECONDS].min} : {}
       end
 
       def job_body(job, data, execution)
-        payload = { "uuid" => job.job_id, "displayName" => job.class.name, "data" => data }
+        payload = {"uuid" => job.job_id, "displayName" => job.class.name, "data" => data}
         payload["worker_retries"] = execution.worker_retries if execution&.worker_retries
 
         JSON.generate(payload)
@@ -160,7 +164,7 @@ module LaravelCloud
         group = message_attribute(job, :cloud_message_group_id) || queue
         deduplication = message_attribute(job, :cloud_message_deduplication_id) unless execution
 
-        { message_group_id: group, message_deduplication_id: deduplication || SecureRandom.uuid }
+        {message_group_id: group, message_deduplication_id: deduplication || SecureRandom.uuid}
       end
 
       def message_attribute(job, name)

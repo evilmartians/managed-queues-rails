@@ -77,8 +77,8 @@ class BatchEnqueueTest < ManagedQueuesTestCase
       {
         successful: [batch_success(third, "third"), batch_success(first, "first")],
         failed: [{
-          id: second.fetch(:id), code: "InvalidMessageContents", sender_fault: true, message: "private payload",
-        }],
+          id: second.fetch(:id), code: "InvalidMessageContents", sender_fault: true, message: "private payload"
+        }]
       }
     end)
     counts = []

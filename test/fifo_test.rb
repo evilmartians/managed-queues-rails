@@ -196,7 +196,7 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
   it "blocks both fallbacks and discard_on after a lost response" do
     start_log
     FallbackJob.perform_later
-    @sqs.stub_responses(:send_message, Seahorse::Client::NetworkingError.new(EOFError.new), { message_id: "duplicate" })
+    @sqs.stub_responses(:send_message, Seahorse::Client::NetworkingError.new(EOFError.new), {message_id: "duplicate"})
 
     assert_equal [CLOSED], run_jobs(tries: 3)
     assert_equal 2, sends.size

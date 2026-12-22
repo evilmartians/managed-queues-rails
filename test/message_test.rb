@@ -11,8 +11,8 @@ class ManagedQueuesMessageTest < Minitest::Spec
   class ExportJobV2 < ExportJob; end
 
   it "rejects invalid job data" do
-    invalid = { "queue_name" => "", "job_class" => nil, "enqueued_at" => false,
-                "exception_executions" => { "counter" => -1 } }
+    invalid = {"queue_name" => "", "job_class" => nil, "enqueued_at" => false,
+               "exception_executions" => {"counter" => -1}}
     invalid.each do |field, value|
       assert_raises(Queues::InvalidDelivery, field) { decode(field => value) }
     end

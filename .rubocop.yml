@@ -1,3 +1,6 @@
+inherit_gem:
+  standard: config/base.yml
+
 plugins:
   - rubocop-performance
   - rubocop-minitest
@@ -10,13 +13,34 @@ AllCops:
 
 Lint:
   Enabled: true
-Lint/DuplicateBranch:
-  Enabled: true
+# Keep the repository's lint checks where Standard has different defaults.
+Lint/AmbiguousBlockAssociation: { Enabled: true }
+Lint/AmbiguousOperatorPrecedence: { Enabled: true }
+Lint/DisjunctiveAssignmentInConstructor: { Enabled: true }
+Lint/DuplicateBranch: { Enabled: true }
+Lint/EmptyConditionalBody: { Enabled: true }
+Lint/EmptyFile: { Enabled: true }
+Lint/HashCompareByIdentity: { Enabled: true }
+Lint/MissingSuper: { Enabled: true }
+Lint/PercentStringArray: { Enabled: true }
+Lint/RedundantCopDisableDirective: { Enabled: true }
+Lint/RedundantCopEnableDirective: { Enabled: true }
+Lint/RedundantSafeNavigation: { Enabled: true }
+Lint/ScriptPermission: { Enabled: true }
+Lint/SendWithMixinArgument: { Enabled: true }
+Lint/StructNewOverride: { Enabled: true }
+Lint/SuppressedException: { Enabled: true }
+Lint/ToJSON: { Enabled: true }
+Lint/UnreachableLoop: { Enabled: true }
+Lint/UnusedBlockArgument: { Enabled: true }
+Lint/UnusedMethodArgument: { Enabled: true }
+Lint/UselessAccessModifier: { Enabled: true }
+Lint/UselessMethodDefinition: { Enabled: true }
 Security:
   Enabled: true
-Security/CompoundHash:
-  Enabled: true
 Security/IoMethods:
+  Enabled: true
+Security/MarshalLoad:
   Enabled: true
 Performance:
   Enabled: true
@@ -56,39 +80,26 @@ Metrics/ModuleLength:
   CountAsOne: *literal_groups
 
 Style/UnlessLogicalOperators:
-  Enabled: true
   EnforcedStyle: forbid_logical_operators
 Style/GuardClause:
   Enabled: true
   MinBodyLength: 3
   AllowConsecutiveConditionals: true
-Style/RedundantAssignment:
+Style/MultilineTernaryOperator:
   Enabled: true
-Style/RedundantBegin:
+Style/NegatedIf:
   Enabled: true
+Style/RescueStandardError:
+  # Make the rescue boundary explicit in transport and job execution code.
+  EnforcedStyle: explicit
 Layout/EmptyLineAfterGuardClause:
   Enabled: true
 Layout/LineLength:
   Enabled: true
   Max: 120
 Layout/ArgumentAlignment:
-  Enabled: true
-Layout/HashAlignment:
-  Enabled: true
-Layout/MultilineMethodCallBraceLayout:
-  Enabled: true
-Layout/IndentationWidth:
-  Enabled: true
-Layout/EndAlignment:
-  Enabled: true
-Layout/ElseAlignment:
-  Enabled: true
-Layout/CaseIndentation:
-  Enabled: true
-Layout/EmptyLineBetweenDefs:
-  Enabled: true
+  # Keep wrapped arguments aligned with the first argument.
+  EnforcedStyle: with_first_argument
 Metrics/AbcSize:
   Enabled: true
   Max: 25
-Lint/AmbiguousOperatorPrecedence:
-  Enabled: true

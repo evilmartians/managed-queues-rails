@@ -62,7 +62,7 @@ module LaravelCloud
 
         klass = Object
         @job_class_name.split("::").each do |part|
-          break if !(Module === klass)
+          break unless Module === klass
 
           # A registered autoload is a definition. An error while loading it stops the worker.
           unless klass.const_defined?(part, false)

@@ -34,14 +34,14 @@ class ManagedQueuesWorkerTest < ManagedQueuesTestCase
     results = agent_results { worker.run(max_jobs: 2) }
 
     get = ["GET", "/next", nil]
-    post = { "messageId" => "m0", "receiptHandle" => "receipt-0-1", "status" => "processed" }
+    post = {"messageId" => "m0", "receiptHandle" => "receipt-0-1", "status" => "processed"}
     next_post = post.merge("receiptHandle" => "receipt-0-2")
     assert_equal [get, ["POST", "/result", post], get, ["POST", "/result", next_post]], agent.requests
     assert_equal [1, 1], @runs.map(&:executions)
     assert_equal [1, 2], results.pluck(:receive_count)
     expected_result = {
       queue: "reports", job_id: job.job_id, message_id: "m0", receive_count: 2,
-      requested_status: "processed", outcome: :accepted, http_status: 204,
+      requested_status: "processed", outcome: :accepted, http_status: 204
     }
     assert_equal expected_result, results.last.except(:duration_ms)
     assert_operator results.last.fetch(:duration_ms), :>=, 0

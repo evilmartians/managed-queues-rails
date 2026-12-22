@@ -6,6 +6,7 @@ if ActiveJob.gem_version >= Gem::Version.new("8.1")
   class ManagedQueuesContinuationsTest < ManagedQueuesTestCase
     class ExportJob < ActiveJob::Base
       include ActiveJob::Continuable
+
       STEPS = []
 
       def perform(fail_once = false)

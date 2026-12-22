@@ -199,7 +199,7 @@ module LaravelCloud
         return unless execution.error
         return if outcome != :released && @config.log_socket
 
-        reason = outcome == :released ? "job had an error after its replacement was accepted" : "job failed"
+        reason = (outcome == :released) ? "job had an error after its replacement was accepted" : "job failed"
         ManagedQueues.log_warning(
           "#{reason} (#{execution.error.class}) #{delivery.diagnostic_fields} job_id=#{execution.job_id.inspect}"
         )

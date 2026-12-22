@@ -34,7 +34,7 @@ module LaravelCloud
       end
 
       def sqs_options
-        options = { region: @region }
+        options = {region: @region}
         options[:credentials] = Aws::ECSCredentials.new if @ecs_credentials
         options
       end

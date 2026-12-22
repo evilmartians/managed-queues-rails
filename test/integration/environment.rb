@@ -21,10 +21,10 @@ class ErrorLog
 end
 Rails.error.subscribe(ErrorLog.new)
 
-Aws.config[:sqs] = { stub_responses: { send_message: lambda do |request|
+Aws.config[:sqs] = {stub_responses: {send_message: lambda do |request|
   File.open("sends", "a") { |file| file.puts JSON.generate(request.params) }
-  { message_id: SecureRandom.uuid }
-end } }
+  {message_id: SecureRandom.uuid}
+end}}
 
 # Load the class before the first poll so replacing its file requires a reload.
 abort "Wrong adapter" unless ReportJob.queue_adapter.is_a?(ActiveJob::QueueAdapters::LaravelCloudAdapter)

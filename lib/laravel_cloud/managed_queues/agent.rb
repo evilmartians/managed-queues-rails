@@ -46,7 +46,7 @@ module LaravelCloud
           "messageId" => delivery.message_id,
           "receiptHandle" => delivery.receipt_handle,
           "status" => status,
-          "delay" => release_in,
+          "delay" => release_in
         }.compact)
 
         # Notification subscribers may edit these strings in place. Keep the IDs used after ACK intact.
@@ -123,7 +123,7 @@ module LaravelCloud
           connection.request(request)
         end
       rescue IOError, SystemCallError, SocketError, Timeout::Error,
-             Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, ArgumentError => error
+        Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, ArgumentError => error
         # A malformed status line or header can contain private response data.
         raise AgentError, "Agent request #{request.method} #{request.path} failed (#{error.class})", cause: nil
       end

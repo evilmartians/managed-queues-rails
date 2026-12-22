@@ -10,7 +10,7 @@ module LaravelCloud
       def retry_on(*exceptions, **options, &block)
         result = super
         attempts = options.fetch(:attempts, 5)
-        limit = attempts == :unlimited ? Float::INFINITY : attempts
+        limit = (attempts == :unlimited) ? Float::INFINITY : attempts
         if limit.is_a?(Integer) || limit == Float::INFINITY
           @managed_queues_retry_attempts = [@managed_queues_retry_attempts || 0, limit].max
         end

@@ -9,16 +9,21 @@ module LaravelCloud
       STOP_SIGNALS = %w[TERM INT].freeze
 
       def self.run(arguments, out: $stdout, err: $stderr)
-        args = arguments.dup
         options = {}
-        parser = OptionParser.new
-        parser.banner = "Usage: activejob-laravel-cloud work [--max-jobs N] [--max-time SECONDS] " \
+        parser = OptionParser.new(
+          "Usage: activejob-laravel-cloud work [--max-jobs N] [--max-time SECONDS] " \
           "[--queue=NAME] [--tries N] [--backoff SECONDS]"
-        add_worker_options(parser, options)
-        parser.on("-h", "--help", "Show usage") { out.puts(parser); return 0 }
-        parser.on("--version", "Show the version") { out.puts(VERSION); return 0 }
+        ) { |worker_parser| add_worker_options(worker_parser, options) }
+        parser.on("-h", "--help", "Show usage") do
+          out.puts(parser)
+          return 0
+        end
+        parser.on("--version", "Show the version") do
+          out.puts(VERSION)
+          return 0
+        end
 
-        parser.parse!(args)
+        args = parser.parse(arguments)
         if args != ["work"]
           err.puts(parser.banner)
           return 1

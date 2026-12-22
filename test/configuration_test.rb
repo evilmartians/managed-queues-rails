@@ -21,20 +21,20 @@ class ManagedQueuesConfigurationTest < Minitest::Spec
   end
 
   it "prefers the connection and agent sections" do
-    connection = { queue: "inner", prefix: "local///", region: "eu-west-3", credentials: "ecs" }
-    settings = { queue: "outer", connection: connection, agent: { socket: "/agent-config" } }
+    connection = {queue: "inner", prefix: "local///", region: "eu-west-3", credentials: "ecs"}
+    settings = {queue: "outer", connection: connection, agent: {socket: "/agent-config"}}
     config = Configuration.new(Configuration::ENV_KEY => JSON.generate(settings),
                                "LARAVEL_CLOUD_AGENT_SOCKET" => "/agent-env")
 
     credentials = Object.new
     options = Aws::ECSCredentials.stub(:new, credentials) { config.sqs_options }
-    assert_equal({ region: "eu-west-3", credentials: credentials }, options)
+    assert_equal({region: "eu-west-3", credentials: credentials}, options)
     assert_equal "local/inner", config.queue_url(config.default_queue)
     assert_equal "/agent-config", config.agent_socket
   end
 
   it "uses the Dashboard socket only when configured or in a Cloud environment" do
-    env = { Configuration::ENV_KEY => JSON.generate(connection: { prefix: "local" }) }
+    env = {Configuration::ENV_KEY => JSON.generate(connection: {prefix: "local"})}
     assert_nil Configuration.new(env).log_socket
     cloud = env.merge("LARAVEL_CLOUD_ENV_UUID" => "env-test")
     assert_equal "/tmp/cloud-init.sock", Configuration.new(cloud).log_socket

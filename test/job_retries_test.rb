@@ -110,7 +110,7 @@ class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
 
   it "allows a corrected destination after a confirmed rejection" do
     RetryTwiceJob.perform_later
-    @sqs.stub_responses(:send_message, "AccessDenied", { message_id: "accepted" })
+    @sqs.stub_responses(:send_message, "AccessDenied", {message_id: "accepted"})
 
     assert_equal [CLOSED], run_jobs(tries: 3)
     assert_equal 3, sends.size

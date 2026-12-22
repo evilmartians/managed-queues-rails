@@ -61,15 +61,15 @@ class RailsCLITest < Minitest::Test
       yield if block_given?
       deliveries.shift
     end
-    config = { agent: { enabled: true, socket: @agent.path }, connection: { prefix: "https://queue.invalid/123" } }
-    env = { "LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG" => JSON.generate(config) }
+    config = {agent: {enabled: true, socket: @agent.path}, connection: {prefix: "https://queue.invalid/123"}}
+    env = {"LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG" => JSON.generate(config)}
     script = 'ARGV.each { |action| abort "Enqueue failed" unless ReportJob.perform_later(action) }'
     output, status = run_ruby("-r./config/environment", "-e", script, *actions, env:)
     assert_predicate status, :success?, output
     File.foreach("#{@root}/sends").with_index do |line, index|
       params = JSON.parse(line)
-      deliveries << { "queueUrl" => params.fetch("queue_url"), "body" => params.fetch("message_body"),
-                      "messageId" => "m#{index}", "receiptHandle" => "r#{index}" }
+      deliveries << {"queueUrl" => params.fetch("queue_url"), "body" => params.fetch("message_body"),
+                     "messageId" => "m#{index}", "receiptHandle" => "r#{index}"}
     end
     run_ruby(CLI, "work", "--queue=reports", "--tries", "2", "--backoff", "7",
              "--max-jobs", actions.size.to_s, "--max-time", "60", env:)

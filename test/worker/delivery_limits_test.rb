@@ -57,10 +57,10 @@ class ManagedQueuesDeliveryLimitsTest < ManagedQueuesTestCase
   it "preserves progress and resets the retry budget and schedule in Failed Jobs" do
     start_log
     job = ReportJob.perform_later(42)
-    continuation = { "completed" => ["collect"], "current" => ["publish", 7] }
+    continuation = {"completed" => ["collect"], "current" => ["publish", 7]}
     item = delivery(count: 3, retries: 2) do |data|
       data.merge!("enqueued_at" => START.iso8601, "scheduled_at" => (START + 10).iso8601,
-                  "executions" => 6, "exception_executions" => { "error" => 1 },
+                  "executions" => 6, "exception_executions" => {"error" => 1},
                   "continuation" => continuation, "resumptions" => 3)
     end
     Time.stub(:now, START + 10) { assert_equal [CLOSED], deliver(item, tries: 4) }
