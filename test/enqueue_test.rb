@@ -50,12 +50,19 @@ class ManagedQueuesEnqueueTest < ManagedQueuesTestCase
     assert_equal 5, sends.sole.fetch(:delay_seconds)
   end
 
-  it "returns an enqueue error without publishing queued on network failure" do
+  it "reports the latest enqueue result when reusing a job" do
     start_log
-    @sqs.stub_responses(:send_message, Seahorse::Client::NetworkingError.new(SocketError.new))
-    job = ReportJob.new(42)
+    failure = Seahorse::Client::NetworkingError.new(SocketError.new)
+    @sqs.stub_responses(:send_message, {message_id: "first"}, failure, {message_id: "next"})
+
+    job = ReportJob.perform_later(42)
     assert_same false, job.enqueue
     assert_instance_of Seahorse::Client::NetworkingError, job.enqueue_error.cause
-    assert_empty events
+    assert_nil job.provider_job_id
+    assert_equal ["queued"], event_types
+
+    assert_same job, job.enqueue
+    assert_nil job.enqueue_error
+    assert_equal "next", job.provider_job_id
   end
 end

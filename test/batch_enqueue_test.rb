@@ -47,6 +47,28 @@ class BatchEnqueueTest < ManagedQueuesTestCase
     assert_empty events
   end
 
+  it "clears previous results before validating a batch of reused jobs" do
+    jobs = [ReportJob.new(1), ReportJob.new(2), ReportJob.new(3)]
+    @sqs.stub_responses(:send_message_batch, successful_batch, successful_batch, "AccessDenied")
+    ActiveJob.perform_all_later(jobs)
+
+    ActiveJob.perform_all_later(jobs.first)
+    body = sends.last.fetch(:entries).sole.fetch(:message_body)
+    assert_nil JSON.parse(body).dig("data", "provider_job_id")
+
+    ActiveJob.perform_all_later(jobs.last)
+    assert_instance_of ActiveJob::EnqueueError, jobs.last.enqueue_error
+
+    jobs.first.set(wait: 1.hour)
+    assert_raises(Queues::InvalidDispatch) { ActiveJob.perform_all_later(jobs) }
+    assert_equal 3, sends.size
+    jobs.each do |job|
+      refute_predicate job, :successfully_enqueued?
+      assert_nil job.provider_job_id
+      assert_nil job.enqueue_error
+    end
+  end
+
   it "splits a queue's batch when the serialized bodies would exceed the byte limit" do
     @sqs.stub_responses(:send_message_batch, successful_batch)
     body = "é" * 280_000

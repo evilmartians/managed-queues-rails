@@ -33,6 +33,13 @@ module ManagedQueues
         raise InvalidDispatch, "Use retry_job to reschedule the running job"
       end
 
+      # Clear the whole batch before serialization can fail on any one job.
+      jobs.each do |job|
+        job.successfully_enqueued = false
+        job.enqueue_error = nil
+        job.provider_job_id = nil
+      end
+
       messages = jobs.map do |job|
         message = prepare_dispatch(job)
         if message.params.fetch(:message_body).bytesize > BatchSender::MAX_BYTES
@@ -60,6 +67,10 @@ module ManagedQueues
     private
 
     def dispatch_job(job, timestamp:, execution: nil)
+      job.enqueue_error = nil
+      # A retry still belongs to the current delivery until SQS accepts a replacement.
+      job.provider_job_id = nil unless execution
+
       dispatch = prepare_dispatch(job, timestamp:, execution:)
     rescue ActiveJob::EnqueueError, InvalidDispatch => error
       # Rails may swallow a serialization error before we reach the SDK.
