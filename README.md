@@ -1,4 +1,4 @@
-# Active Job for Laravel Cloud
+# Managed Queues for Active Job
 
 Run Rails jobs on Laravel Cloud Managed Queues with Ruby 3.3+ and
 Active Job 7.1 through 8.x. Choose Standard for independent or resumable
@@ -6,19 +6,19 @@ work and FIFO for ordering within a group.
 
 ## Quick start
 
-Copy the source into `gems/activejob-laravel-cloud`, add it to your
+Copy the source into `gems/managed_queues`, add it to your
 Gemfile, then run `bundle install` and deploy the source with your app.
 
 ```ruby
-gem "activejob-laravel-cloud", path: "gems/activejob-laravel-cloud"
+gem "managed_queues", path: "gems/managed_queues"
 ```
 
 Before switching producers, confirm that Cloud will run
-`bundle exec activejob-laravel-cloud work` with access to the Agent.
+`bundle exec managed-queues work` with access to the Agent.
 Cloud's existing Rails integration invokes `bundle exec laravel-cloud queue:work`.
 [Laravel Cloud Managed Queues](https://laravel.com/cloud/docs/queues)
 
-Set `config.active_job.queue_adapter = :laravel_cloud` in your production
+Set `config.active_job.queue_adapter = :managed_queues` in your production
 environment before Rails loads your jobs. Start with a Standard default
 queue and give both the app and the worker SQS send permission.
 
@@ -36,7 +36,7 @@ and start the worker. Look for `Generating report 42` in its log.
 
 ```sh
 bin/rails runner 'abort "Enqueue failed" unless ReportJob.perform_later(42)'
-bundle exec activejob-laravel-cloud work
+bundle exec managed-queues work
 ```
 
 For local Rails jobs, use `:async` in development or `:test` in tests.
@@ -61,7 +61,7 @@ for existing copies after a lost response before resubmitting. Individual
 sends follow the AWS SDK retry settings.
 
 Batch new jobs from `perform`. Use `retry_job` for the running job itself.
-Including it in a batch raises `LaravelCloud::ManagedQueues::InvalidDispatch`.
+Including it in a batch raises `ManagedQueues::InvalidDispatch`.
 If you override `serialize`, keep the fields and types the worker expects.
 The adapter checks the encoded body before sending.
 
@@ -100,7 +100,7 @@ from delaying other customers. Jobs in a group can run in parallel.
 
 ```ruby
 class CustomerReportJob < ApplicationJob
-  include LaravelCloud::ManagedQueues::MessageAttributes
+  include ManagedQueues::MessageAttributes
 
   queue_as :reports
   message_group_id { "customer-#{arguments.first}" }
@@ -181,7 +181,7 @@ may lose the SQS group.
 ## Worker options and diagnosis
 
 `bin/rails managed_queues:install` creates `bin/jobs` with the same flags as
-`activejob-laravel-cloud work`. The installer preserves an existing script.
+`managed-queues work`. The installer preserves an existing script.
 `bin/rails managed_queues:start` uses defaults and follows
 `config.rake_eager_load`.
 
@@ -194,7 +194,7 @@ may lose the SQS group.
 For startup errors, check `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG`. Producers
 and workers need `connection.prefix`. Workers also need the enabled Agent
 and its Unix socket. For missing Dashboard events, check
-`LARAVEL_CLOUD_LOG_SOCKET` and subscribe to `agent_result.laravel_cloud`
+`LARAVEL_CLOUD_LOG_SOCKET` and subscribe to `agent_result.managed_queues`
 to inspect ACK outcomes.
 
 The worker acknowledges and skips a JSON syntax error inside a valid
@@ -205,17 +205,17 @@ for deliveries over the limit.
 
 Set `config.managed_queues.allowed_job_classes` to exact class names.
 `nil` permits any Active Job class and `[]` denies all. Outside Rails,
-set the list with `LaravelCloud::ManagedQueues.configure`.
+set the list with `ManagedQueues.configure`.
 
 ## Migrate from laravel-cloud-rails
 
 Start with empty queues or pause producers and drain with the old
 workers. Keep old Failed Jobs separate. Replace
 `include LaravelCloud::Queue::MessageAttributes` with
-`include LaravelCloud::ManagedQueues::MessageAttributes`. Keep your
+`include ManagedQueues::MessageAttributes`. Keep your
 Standard `message_group_id` settings. Older messages without a saved group
 retry without a tenant key. Confirm the new worker command and Agent
-access before switching producers to `:laravel_cloud`.
+access before switching producers to `:managed_queues`.
 
 To roll back, pause producers, drain with the new workers, then restore
 the old adapter and worker.

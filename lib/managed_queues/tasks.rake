@@ -5,8 +5,7 @@ require "fileutils"
 namespace :managed_queues do
   desc "Start the Laravel Cloud Managed Queues worker"
   task start: :environment do
-    require "managed_queues/cli"
-    LaravelCloud::ManagedQueues::CLI.start
+    ManagedQueues::CLI.start
   end
 
   desc "Install bin/jobs for Laravel Cloud Managed Queues"
@@ -21,13 +20,13 @@ namespace :managed_queues do
         # Jobs on other threads must be able to change directories.
         Dir.chdir(File.expand_path("..", __dir__))
         require_relative "../config/boot"
-        require "managed_queues/cli"
+        require "managed_queues"
 
-        exit LaravelCloud::ManagedQueues::CLI.run(["work", *ARGV])
+        exit ManagedQueues::CLI.run(["work", *ARGV])
       RUBY
     end
     puts "Created bin/jobs"
   rescue Errno::EEXIST
-    puts "Kept existing bin/jobs. Run bundle exec activejob-laravel-cloud work to start this worker."
+    puts "Kept existing bin/jobs. Run bundle exec managed-queues work to start this worker."
   end
 end

@@ -4,10 +4,10 @@ require_relative "test_helper"
 require "aws-sdk-sqs"
 
 class ManagedQueuesConfigurationTest < Minitest::Spec
-  Configuration = LaravelCloud::ManagedQueues::Configuration
+  Configuration = ManagedQueues::Configuration
 
   it "hides credentials in a JSON parse error" do
-    error = assert_raises(LaravelCloud::ManagedQueues::ConfigurationError) do
+    error = assert_raises(ManagedQueues::ConfigurationError) do
       Configuration.new(Configuration::ENV_KEY => '{"credentials":"private payload"')
     end
     refute_includes error.full_message, "private payload"
@@ -15,7 +15,7 @@ class ManagedQueuesConfigurationTest < Minitest::Spec
   end
 
   it "requires a JSON object for configuration" do
-    assert_raises(LaravelCloud::ManagedQueues::ConfigurationError) do
+    assert_raises(ManagedQueues::ConfigurationError) do
       Configuration.new(Configuration::ENV_KEY => '["private payload"]')
     end
   end

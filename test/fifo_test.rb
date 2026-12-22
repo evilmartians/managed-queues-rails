@@ -41,7 +41,7 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
   end
 
   class MoveJob < FifoJob
-    include LaravelCloud::ManagedQueues::MessageAttributes
+    include ManagedQueues::MessageAttributes
 
     message_group_id { "tenant-#{arguments.first}" }
     message_deduplication_id { "order-#{arguments.first}" }
@@ -74,7 +74,7 @@ class ManagedQueuesFifoTest < ManagedQueuesTestCase
     def perform(delay)
       retry_job(wait: delay)
       retry_job(wait: 7)
-    rescue LaravelCloud::ManagedQueues::InvalidDispatch
+    rescue ManagedQueues::InvalidDispatch
       retry_job(wait: 43_200)
     end
   end

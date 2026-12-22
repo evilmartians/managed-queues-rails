@@ -10,7 +10,7 @@ class BatchEnqueueTest < ManagedQueuesTestCase
   end
 
   class GroupedReportJob < ReportJob
-    include LaravelCloud::ManagedQueues::MessageAttributes
+    include ManagedQueues::MessageAttributes
 
     message_group_id { "tenant-#{arguments.first}" }
   end

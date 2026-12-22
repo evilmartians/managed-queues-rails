@@ -1,10 +1,9 @@
 # frozen_string_literal: true
 
-require_relative "support/managed_queues_test_case"
-require "managed_queues/cli"
+require_relative "test_helper"
 
-class ManagedQueuesCLITest < ManagedQueuesTestCase
-  CLI = Queues::CLI
+class ManagedQueuesCLITest < Minitest::Spec
+  CLI = ManagedQueues::CLI
 
   it "accepts a separate queue name and parses worker options as decimal" do
     options = []
@@ -26,27 +25,22 @@ class ManagedQueuesCLITest < ManagedQueuesTestCase
     end
   end
 
-  %w[TERM INT].each do |signal|
-    it "finishes the running job on #{signal} and restores the handler" do
-      original = Signal.trap(signal, "IGNORE")
-      ReportJob.perform_later(42)
-      agent = start_agent([delivery])
-      stop = ->(_) { Signal.trap(signal, "DEFAULT").call }
-
-      ActiveSupport::Notifications.subscribed(stop, "perform_start.active_job") { start_worker }
-
-      assert_equal [42], @runs.map(&:report_id)
-      assert_equal %w[GET POST], agent.requests.map(&:first)
-      assert_equal [CLOSED], agent.results
-      assert_equal "IGNORE", Signal.trap(signal, "DEFAULT")
-    ensure
-      Signal.trap(signal, original)
-    end
+  it "forwards TERM and INT to the worker and restores the previous handlers" do
+    assert_stop_signal("TERM")
+    assert_stop_signal("INT")
   end
 
   private
 
-  def start_worker
-    Queues::Worker.stub(:new, worker) { CLI.start(max_jobs: 2) }
+  def assert_stop_signal(signal)
+    original = Signal.trap(signal, "IGNORE")
+    worker = ManagedQueues::Worker.new(config: ManagedQueues::Configuration.new({}))
+    interrupt = -> { Signal.trap(signal, "DEFAULT").call }
+    ManagedQueues::Worker.stub(:new, worker) { worker.stub(:run, interrupt) { CLI.start } }
+
+    assert_predicate worker, :stopping?, signal
+    assert_equal "IGNORE", Signal.trap(signal, "DEFAULT")
+  ensure
+    Signal.trap(signal, original)
   end
 end

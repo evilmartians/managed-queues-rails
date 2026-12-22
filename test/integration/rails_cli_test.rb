@@ -6,8 +6,8 @@ require "open3"
 require_relative "../support/agent_stub"
 
 class RailsCLITest < Minitest::Test
-  SOURCE = Gem.loaded_specs.fetch("activejob-laravel-cloud").full_gem_path
-  CLI = File.join(SOURCE, "exe", "activejob-laravel-cloud")
+  SOURCE = Gem.loaded_specs.fetch("managed_queues").full_gem_path
+  CLI = File.join(SOURCE, "exe", "managed-queues")
 
   def setup
     @root = Dir.mktmpdir("mq-cli-")
@@ -53,7 +53,7 @@ class RailsCLITest < Minitest::Test
       )
     end
     refute_predicate status, :success?
-    assert_includes output, "Job class ReportJob must use the laravel_cloud queue adapter"
+    assert_includes output, "Job class ReportJob must use the managed_queues queue adapter"
     assert_equal ["GET"], @agent.requests.map(&:first)
     refute_path_exists "#{@root}/runs"
   end

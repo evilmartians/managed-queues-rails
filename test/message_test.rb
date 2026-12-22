@@ -3,7 +3,7 @@
 require_relative "test_helper"
 
 class ManagedQueuesMessageTest < Minitest::Spec
-  Queues = LaravelCloud::ManagedQueues
+  Queues = ManagedQueues
   class ExportJob < ActiveJob::Base
     class SendJob < ActiveJob::Base; end
   end

@@ -2,4 +2,4 @@
 
 require "minitest/autorun"
 require "minitest/mock"
-require "activejob-laravel-cloud"
+require "managed_queues"

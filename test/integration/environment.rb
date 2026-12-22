@@ -4,7 +4,7 @@ require_relative "application"
 require "aws-sdk-sqs"
 
 QueueApp.initialize!
-abort "Managed Queues was not eager loaded" if LaravelCloud::ManagedQueues.autoload?(:BatchSender)
+abort "Managed Queues was not eager loaded" if ManagedQueues.autoload?(:BatchSender)
 File.open("boots", "a") { |file| file.puts "environment" }
 
 class ErrorLog
@@ -20,5 +20,5 @@ Aws.config[:sqs] = {stub_responses: {send_message: lambda do |request|
 end}}
 
 # Load the class before the first poll so replacing its file requires a reload.
-abort "Wrong adapter" unless ReportJob.queue_adapter.is_a?(ActiveJob::QueueAdapters::LaravelCloudAdapter)
-abort "Wrong allowlist" unless LaravelCloud::ManagedQueues.allowed_job_classes == %w[ReportJob]
+abort "Wrong adapter" unless ReportJob.queue_adapter.is_a?(ActiveJob::QueueAdapters::ManagedQueuesAdapter)
+abort "Wrong allowlist" unless ManagedQueues.allowed_job_classes == %w[ReportJob]

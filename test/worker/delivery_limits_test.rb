@@ -6,7 +6,7 @@ class ManagedQueuesDeliveryLimitsTest < ManagedQueuesTestCase
   START = Time.utc(2026, 1, 1)
 
   class DelayedJob < ReportJob
-    discard_on LaravelCloud::ManagedQueues::InvalidDispatch
+    discard_on ManagedQueues::InvalidDispatch
 
     def perform(delay)
       super

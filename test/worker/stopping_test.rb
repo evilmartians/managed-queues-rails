@@ -29,6 +29,18 @@ class ManagedQueuesWorkerStoppingTest < ManagedQueuesTestCase
     assert_equal [["GET", "/next", nil]], agent.requests
   end
 
+  it "finishes the running job before stopping without another poll" do
+    ReportJob.perform_later(42)
+    agent = start_agent([delivery])
+    current = worker
+    stop = ->(_) { current.stop }
+    ActiveSupport::Notifications.subscribed(stop, "perform_start.active_job") { current.run }
+
+    assert_equal [42], @runs.map(&:report_id)
+    assert_equal [CLOSED], agent.results
+    assert_equal %w[GET POST], agent.requests.map(&:first)
+  end
+
   it "returns a delivery received during shutdown without running it" do
     ReportJob.perform_later(42)
     current = nil

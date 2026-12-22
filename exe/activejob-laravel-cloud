@@ -1,6 +1,0 @@
-#!/usr/bin/env ruby
-# frozen_string_literal: true
-
-require "managed_queues/cli"
-
-exit LaravelCloud::ManagedQueues::CLI.run(ARGV)

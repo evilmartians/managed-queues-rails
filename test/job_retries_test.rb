@@ -4,7 +4,7 @@ require_relative "support/managed_queues_test_case"
 
 class ManagedQueuesJobRetriesTest < ManagedQueuesTestCase
   class MixedJob < ReportJob
-    include LaravelCloud::ManagedQueues::MessageAttributes
+    include ManagedQueues::MessageAttributes
 
     message_group_id { arguments.first }
     retry_on ArgumentError, wait: 11, jitter: 0, attempts: 2, queue: "slow"

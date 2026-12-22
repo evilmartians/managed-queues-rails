@@ -1,12 +1,9 @@
 # frozen_string_literal: true
 
-require "active_job"
-require_relative "../../managed_queues"
-
 module ActiveJob
   module QueueAdapters
     # Active Job introduced AbstractAdapter in Rails 7.2.
-    class LaravelCloudAdapter < (defined?(AbstractAdapter) ? AbstractAdapter : Object)
+    class ManagedQueuesAdapter < (defined?(AbstractAdapter) ? AbstractAdapter : Object)
       def initialize(dispatcher: nil)
         super()
         @dispatcher = dispatcher
@@ -26,7 +23,7 @@ module ActiveJob
       end
 
       def stopping?(_job = nil)
-        return true if LaravelCloud::ManagedQueues::Execution.stopping?
+        return true if ::ManagedQueues::Execution.stopping?
 
         defined?(super) ? super() : false
       end
@@ -34,7 +31,7 @@ module ActiveJob
       private
 
       def dispatcher
-        @dispatcher_lock.synchronize { @dispatcher ||= LaravelCloud::ManagedQueues::Dispatcher.new }
+        @dispatcher_lock.synchronize { @dispatcher ||= ::ManagedQueues::Dispatcher.new }
       end
     end
   end

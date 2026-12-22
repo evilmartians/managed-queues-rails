@@ -7,9 +7,9 @@ require "active_support/core_ext/enumerable"
 require "stringio"
 
 class ManagedQueuesTestCase < Minitest::Spec
-  Queues = LaravelCloud::ManagedQueues
+  Queues = ManagedQueues
   PREFIX = "https://sqs.us-east-2.amazonaws.com/000000000000"
-  RESULT_EVENT = "agent_result.laravel_cloud"
+  RESULT_EVENT = "agent_result.managed_queues"
   CLOSED = ["processed", nil].freeze
 
   class ReportJob < ActiveJob::Base
@@ -49,7 +49,7 @@ class ManagedQueuesTestCase < Minitest::Spec
       connection: {prefix: prefix, suffix: "-lab", queue: queue}, agent: {enabled: enabled}
     )
     @dispatcher = Queues::Dispatcher.new(Queues::Configuration.new(@env), sqs:)
-    ActiveJob::Base.queue_adapter = ActiveJob::QueueAdapters::LaravelCloudAdapter.new(dispatcher: @dispatcher)
+    ActiveJob::Base.queue_adapter = ActiveJob::QueueAdapters::ManagedQueuesAdapter.new(dispatcher: @dispatcher)
   end
 
   def sends
