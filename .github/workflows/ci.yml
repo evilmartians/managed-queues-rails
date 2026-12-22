@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   test:
-    name: Ruby ${{ matrix.ruby }} / Active Job ${{ matrix.activejob }}
+    name: Ruby ${{ matrix.ruby }} / Active Job ${{ matrix.activejob || 'main' }}${{ matrix.gemfile && ' / Rails CLI' || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -17,11 +17,20 @@ jobs:
         include:
           - ruby: "3.3"
             activejob: "7.1.0"
+            gemfile: gemfiles/rails71.gemfile
           - ruby: "3.4"
             activejob: "~> 8.1.0"
           - ruby: "3.3"
             activejob: "~> 8.1.0"
-            gemfile: test/integration/Gemfile
+            gemfile: gemfiles/rails81.gemfile
+          - ruby: "4.0"
+            activejob: "~> 8.1.0"
+            gemfile: gemfiles/rails81.gemfile
+          - ruby: "4.1.0-preview2"
+            activejob: "~> 8.1.0"
+            gemfile: gemfiles/rails81.gemfile
+          - ruby: "4.0"
+            gemfile: gemfiles/railsmain.gemfile
     env:
       ACTIVE_JOB_VERSION: ${{ matrix.activejob }}
       BUNDLE_GEMFILE: ${{ matrix.gemfile || 'Gemfile' }}

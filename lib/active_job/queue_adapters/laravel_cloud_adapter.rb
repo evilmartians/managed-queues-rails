@@ -2,7 +2,6 @@
 
 require "active_job"
 require_relative "../../laravel_cloud/managed_queues"
-require_relative "../../laravel_cloud/managed_queues/retry_attempts"
 
 module ActiveJob
   module QueueAdapters

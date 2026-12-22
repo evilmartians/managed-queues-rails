@@ -15,7 +15,11 @@ class ManagedQueuesCLITest < ManagedQueuesTestCase
   end
 
   it "names the invalid option before booting Rails" do
-    [%w[--tries 0x10], %w[--queue], %w[--queue -h]].each do |flags|
+    invalid = [
+      %w[--tries 0], %w[--tries 0x10], %w[--backoff -1], %w[--backoff 901],
+      %w[--max-jobs 0], %w[--max-time 0], %w[--queue], %w[--queue -h]
+    ]
+    invalid.each do |flags|
       error = StringIO.new
       assert_equal 1, CLI.run(["work", *flags], err: error)
       assert_includes error.string, flags.first

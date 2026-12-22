@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require_relative "managed_queues/version"
+require "active_support/lazy_load_hooks"
+require "zeitwerk"
 
 module LaravelCloud
   module ManagedQueues
@@ -35,14 +36,25 @@ module LaravelCloud
         nil
       end
     end
-
-    autoload :Configuration, "laravel_cloud/managed_queues/configuration"
-    autoload :Dispatcher, "laravel_cloud/managed_queues/dispatcher"
-    autoload :Agent, "laravel_cloud/managed_queues/agent"
-    autoload :Events, "laravel_cloud/managed_queues/events"
-    autoload :Execution, "laravel_cloud/managed_queues/execution"
-    autoload :Message, "laravel_cloud/managed_queues/message"
-    autoload :MessageAttributes, "laravel_cloud/managed_queues/message_attributes"
-    autoload :Worker, "laravel_cloud/managed_queues/worker"
   end
+end
+
+managed_queues_dir = File.join(__dir__, "managed_queues")
+loader = Zeitwerk::Loader.new
+loader.tag = "activejob-laravel-cloud"
+loader.inflector.inflect("cli" => "CLI", "version" => "VERSION")
+loader.push_dir(managed_queues_dir, namespace: LaravelCloud::ManagedQueues)
+# Railtie is loaded when Rails is available, including when the executable boots Rails later.
+loader.ignore(File.join(managed_queues_dir, "railtie.rb"))
+loader.setup
+
+ActiveSupport.on_load(:active_job) do
+  singleton_class.prepend(LaravelCloud::ManagedQueues::RetryAttempts)
+end
+
+if defined?(Rails::Railtie)
+  require_relative "managed_queues/railtie"
+else
+  # The executable can load the gem before the Rails application.
+  ActiveSupport.on_load(:before_configuration) { require_relative "managed_queues/railtie" }
 end

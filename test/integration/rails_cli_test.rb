@@ -6,8 +6,26 @@ require "open3"
 require_relative "../support/agent_stub"
 
 class RailsCLITest < Minitest::Test
-  SOURCE = File.expand_path("../..", __dir__)
+  SOURCE = Gem.loaded_specs.fetch("activejob-laravel-cloud").full_gem_path
   CLI = File.join(SOURCE, "exe", "activejob-laravel-cloud")
+
+  def setup
+    @root = Dir.mktmpdir("mq-cli-")
+    FileUtils.mkdir_p(["#{@root}/config", "#{@root}/app/jobs", "#{@root}/bin"])
+    FileUtils.cp(["#{__dir__}/application.rb", "#{__dir__}/environment.rb"], "#{@root}/config")
+    FileUtils.cp("#{__dir__}/report_job.rb", "#{@root}/app/jobs")
+    File.write("#{@root}/config/boot.rb", "require 'bundler/setup'\n")
+    File.write("#{@root}/bin/rails", <<~RUBY)
+      APP_PATH = File.expand_path("../config/application", __dir__)
+      require_relative "../config/boot"
+      require "rails/commands"
+    RUBY
+    File.write("#{@root}/Rakefile", <<~RUBY)
+      require_relative "config/application"
+      Rails.application.load_tasks
+    RUBY
+    File.write("#{@root}/errors", "")
+  end
 
   def teardown
     FileUtils.remove_entry(@root) if @root
@@ -26,7 +44,7 @@ class RailsCLITest < Minitest::Test
   end
 
   def test_checks_the_reloaded_adapter_before_acknowledging
-    output, status = run_worker("success") do
+    output, status = run_worker("success", command: %w[bin/rails managed_queues:start]) do
       # An added file triggers the watcher even on filesystems with coarse timestamps.
       File.write("#{@root}/app/jobs/reload_marker.rb", "class ReloadMarker; end")
       File.write(
@@ -39,23 +57,33 @@ class RailsCLITest < Minitest::Test
     refute_path_exists "#{@root}/runs"
   end
 
+  def test_installs_and_runs_bin_jobs_without_replacing_an_existing_script
+    output, status = run_ruby("bin/rails", "managed_queues:install", env: {})
+    assert_predicate status, :success?, output
+    script = "#{@root}/bin/jobs"
+    assert File.executable?(script)
+
+    output, status = run_worker("change_directory", command: [script, "--max-jobs", "1"], chdir: File.dirname(@root))
+    assert_predicate status, :success?, output
+    assert_equal ["change_directory"], File.readlines("#{@root}/runs", chomp: true)
+    assert_equal File.realpath("#{@root}/app"), File.read("#{@root}/changed-directory")
+    assert_equal %w[GET POST], @agent.requests.map(&:first)
+    assert_equal %w[environment environment], File.readlines("#{@root}/boots", chomp: true)
+
+    File.write(script, "# Existing worker\n")
+    output, status = run_ruby("bin/rails", "managed_queues:install", env: {})
+    assert_predicate status, :success?, output
+    assert_equal "# Existing worker\n", File.read(script)
+  end
+
   private
 
-  def prepare_app
-    @root = Dir.mktmpdir("mq-cli-")
-    FileUtils.mkdir_p(["#{@root}/config", "#{@root}/app/jobs"])
-    FileUtils.cp("#{__dir__}/environment.rb", "#{@root}/config")
-    FileUtils.cp("#{__dir__}/report_job.rb", "#{@root}/app/jobs")
-    File.write("#{@root}/errors", "")
+  def run_ruby(*args, env:, chdir: @root)
+    env = env.merge("BUNDLE_GEMFILE" => Bundler.default_gemfile.to_s)
+    Open3.capture2e(env, "bundle", "exec", Gem.ruby, "-I#{SOURCE}/lib", *args, chdir:)
   end
 
-  def run_ruby(*args, env:)
-    env = env.merge("BUNDLE_GEMFILE" => File.join(__dir__, "Gemfile"))
-    Open3.capture2e(env, "bundle", "exec", Gem.ruby, "-I#{SOURCE}/lib", *args, chdir: @root)
-  end
-
-  def run_worker(*actions)
-    prepare_app
+  def run_worker(*actions, command: nil, chdir: @root)
     deliveries = []
     @agent = TestSockets::AgentStub.new do
       yield if block_given?
@@ -71,8 +99,11 @@ class RailsCLITest < Minitest::Test
       deliveries << {"queueUrl" => params.fetch("queue_url"), "body" => params.fetch("message_body"),
                      "messageId" => "m#{index}", "receiptHandle" => "r#{index}"}
     end
-    run_ruby(CLI, "work", "--queue=reports", "--tries", "2", "--backoff", "7",
-             "--max-jobs", actions.size.to_s, "--max-time", "60", env:)
+    command ||= [
+      CLI, "work", "--queue=reports", "--tries", "2", "--backoff", "7",
+      "--max-jobs", actions.size.to_s, "--max-time", "60"
+    ]
+    run_ruby(*command, env:, chdir:)
   ensure
     @agent&.close
   end

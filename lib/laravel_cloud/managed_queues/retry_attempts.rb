@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "active_job/exceptions"
-
 module LaravelCloud
   module ManagedQueues
     # Rails does not expose its declared attempt limits. FIFO reuses the delivery
@@ -24,5 +22,3 @@ module LaravelCloud
     end
   end
 end
-
-ActiveJob::Exceptions::ClassMethods.prepend(LaravelCloud::ManagedQueues::RetryAttempts)

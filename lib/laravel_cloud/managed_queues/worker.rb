@@ -29,7 +29,6 @@ module LaravelCloud
 
       def run(max_jobs: nil, max_time: nil, tries: 1, backoff: 0)
         deadline = monotonic_time + max_time if max_time
-        validate_retry_options(tries, backoff)
         unless @config.agent_enabled?
           raise AgentError, "Managed Queues Agent is disabled in the environment configuration"
         end
@@ -57,16 +56,6 @@ module LaravelCloud
 
       def monotonic_time
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      end
-
-      def validate_retry_options(tries, backoff)
-        if !tries.is_a?(Integer) || tries < 1
-          raise ConfigurationError, "tries must be an integer of at least 1"
-        end
-
-        return if backoff.is_a?(Integer) && (0..MAX_DELAY_SECONDS).cover?(backoff)
-
-        raise ConfigurationError, "backoff must be an integer from 0 to #{MAX_DELAY_SECONDS}"
       end
 
       def process(delivery, tries:, backoff:)

@@ -1,39 +1,26 @@
 # Active Job for Laravel Cloud
 
-Run background jobs from your Rails app on Laravel Cloud Managed Queues.
-Use Standard queues for resumable jobs and FIFO queues for ordered work.
+Run Rails jobs on Laravel Cloud Managed Queues with Ruby 3.3+ and
+Active Job 7.1 through 8.x. Choose Standard for independent or resumable
+work and FIFO for ordering within a group.
 
-## Requirements
+## Quick start
 
-- Ruby 3.3 or later and Active Job 7.1 through 8.x.
-- A Laravel Cloud managed queue, a worker with Cloud Agent access, and
-  permission to send messages from both the app and the worker.
-
-## Installation
-
-The gem is currently distributed as source. Copy it into
-`gems/activejob-laravel-cloud` in your app and add it to your bundle.
+Copy the source into `gems/activejob-laravel-cloud`, add it to your
+Gemfile, then run `bundle install` and deploy the source with your app.
 
 ```ruby
-# Gemfile
 gem "activejob-laravel-cloud", path: "gems/activejob-laravel-cloud"
 ```
 
-Run `bundle install` and deploy the source with your app.
+Before switching producers, confirm that Cloud will run
+`bundle exec activejob-laravel-cloud work` with access to the Agent.
+Cloud's existing Rails integration invokes `bundle exec laravel-cloud queue:work`.
+[Laravel Cloud Managed Queues](https://laravel.com/cloud/docs/queues)
 
-## Setup
-
-Set the adapter before Rails loads your job classes. Start with a Standard
-queue as your environment's default.
-
-```ruby
-# config/environments/production.rb
-Rails.application.configure do
-  config.active_job.queue_adapter = :laravel_cloud
-end
-```
-
-Add a job that writes to the worker log.
+Set `config.active_job.queue_adapter = :laravel_cloud` in your production
+environment before Rails loads your jobs. Start with a Standard default
+queue and give both the app and the worker SQS send permission.
 
 ```ruby
 # app/jobs/report_job.rb
@@ -44,16 +31,16 @@ class ReportJob < ApplicationJob
 end
 ```
 
-From the app root on your configured environment, enqueue the job and run
-the worker.
+From the app root in your configured Cloud environment, enqueue a report
+and start the worker. Look for `Generating report 42` in its log.
 
 ```sh
 bin/rails runner 'abort "Enqueue failed" unless ReportJob.perform_later(42)'
-bundle exec activejob-laravel-cloud work --max-jobs 1
+bundle exec activejob-laravel-cloud work
 ```
 
-Look for `Generating report 42` in the worker log. The worker exits when
-the Agent returns an empty poll, even without `--max-jobs`.
+For local Rails jobs, use `:async` in development or `:test` in tests.
+To exercise this worker, use a Cloud Agent socket or local Agent and SDK stubs.
 
 ## Dispatching jobs
 
@@ -161,53 +148,51 @@ reset, so the configured limit is not a strict execution cap.
 Before retrying from Failed Jobs, check for side effects and other copies.
 The saved body clears the schedule and retry counters while keeping the
 incoming continuation cursor. A manual FIFO replay gets a new position.
-Malformed JSON is acknowledged and skipped. An unsupported job schema
-stops the worker without acknowledgment.
 
-## Worker configuration
+## Worker options and diagnosis
 
-Cloud supplies `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG`. Both processes need a
-`connection.prefix`. The worker also needs an enabled Agent and its Unix
-socket. The Agent selects the queue. The optional `--queue NAME` is not a
-filter. `--max-jobs` counts acknowledged deliveries and `--max-time` limits
-when new polls start. On TERM or INT the worker stops starting polls so
-the current job can finish or checkpoint.
+`bin/rails managed_queues:install` creates `bin/jobs` with the same flags as
+`activejob-laravel-cloud work`. The installer preserves an existing script.
+`bin/rails managed_queues:start` uses defaults and follows
+`config.rake_eager_load`.
 
-To restrict execution, allow exact job class names.
+- `--queue NAME` is accepted for compatibility. The Agent chooses the queue.
+- `--max-jobs N` counts acknowledged deliveries.
+- `--max-time SECONDS` limits when new polls start.
+- TERM or INT stops new polls and lets the current job finish or checkpoint.
+  The worker also exits when the Agent returns an empty poll.
 
-```ruby
-# config/initializers/managed_queues.rb
-LaravelCloud::ManagedQueues.configure do |config|
-  config.allowed_job_classes = %w[ReportJob ExportReportJob ProcessOrderJob]
-end
-```
+For startup errors, check `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG`. Producers
+and workers need `connection.prefix`. Workers also need the enabled Agent
+and its Unix socket. For missing Dashboard events, check
+`LARAVEL_CLOUD_LOG_SOCKET` and subscribe to `agent_result.laravel_cloud`
+to inspect ACK outcomes.
 
-For missing Dashboard events, check `LARAVEL_CLOUD_LOG_SOCKET`. Subscribe
-to `agent_result.laravel_cloud` to diagnose acknowledgments independently
-of job outcomes.
+Set `config.managed_queues.allowed_job_classes` to exact class names.
+`nil` permits any Active Job class and `[]` denies all. Outside Rails,
+set the list with `LaravelCloud::ManagedQueues.configure`.
 
 ## Migrating from laravel-cloud-rails
 
 Switch producers to `:laravel_cloud` and workers to the command in
-[Setup](#setup). Keep legacy workers and Failed Jobs isolated. Start with
+[Quick start](#quick-start). Keep legacy workers and Failed Jobs isolated. Start with
 empty queues for the new release or pause producers and drain the old
 queues before switching. To roll back, pause submissions, drain new
 deliveries with the new workers, then restore the old producer and worker.
 
 ## Development
 
-Run `bundle install` and `bundle exec rake test`. The integration bundle
-adds Rails 8.1 and runs the CLI from source.
+Run `bundle install` and `bundle exec rake test`. The Rails integration
+suite uses SDK stubs and Unix sockets.
 
 ```sh
-BUNDLE_GEMFILE=test/integration/Gemfile bundle install
-BUNDLE_GEMFILE=test/integration/Gemfile bundle exec rake test
+BUNDLE_GEMFILE=gemfiles/rails81.gemfile bundle install
+BUNDLE_GEMFILE=gemfiles/rails81.gemfile bundle exec rake test
+BUNDLE_GEMFILE=gemfiles/rubocop.gemfile bundle install
+BUNDLE_GEMFILE=gemfiles/rubocop.gemfile bundle exec rubocop
 ```
 
-Tests use SQS stubs and Unix sockets. Run CI's lint checks with
-`BUNDLE_GEMFILE=gemfiles/rubocop.gemfile bundle exec rubocop` after
-installing that bundle.
-
-## License
+Use `gemfiles/railsmain.gemfile` with Ruby 4.0 to test Rails main. Leave
+`ACTIVE_JOB_VERSION` unset for that bundle.
 
 [MIT](LICENSE)

@@ -87,6 +87,11 @@ module LaravelCloud
         # Register the adapter and retry_on tracking before the app loads job classes.
         require "activejob-laravel-cloud"
         require environment
+        start(**options)
+      end
+      private_class_method :work
+
+      def self.start(**options)
         worker = Worker.new
         previous_handlers = {}
         STOP_SIGNALS.each { |signal| previous_handlers[signal] = Signal.trap(signal) { worker.stop } }
@@ -94,7 +99,6 @@ module LaravelCloud
       ensure
         previous_handlers&.each { |signal, handler| Signal.trap(signal, handler) }
       end
-      private_class_method :work
     end
   end
 end

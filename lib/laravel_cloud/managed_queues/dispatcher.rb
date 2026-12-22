@@ -4,7 +4,6 @@ require "aws-sdk-sqs"
 require "json"
 require "securerandom"
 require "time"
-require_relative "batch_sender"
 
 module LaravelCloud
   module ManagedQueues

@@ -1,0 +1,9 @@
+# frozen_string_literal: true
+
+eval_gemfile "../Gemfile"
+
+git "https://github.com/rails/rails.git", branch: "main" do
+  gem "activejob"
+  gem "activemodel"
+  gem "railties"
+end
